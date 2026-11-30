@@ -2171,19 +2171,25 @@ def _ensure_answer_in_choices(it: dict, seed: str) -> None:
     ch = it.get("choices")
     if not isinstance(ch, list) or not ch:
         return  # not multiple choice — nothing to reconcile
-    # 1) A numeric answer we can verify: from the structured bar, else a plain
-    #    integer answer field. Rebuild the options so the answer is always present.
+    a = str(it.get("answer", "")).strip()
+    # A bare choice LETTER (A-H) is a KEY that points at a choice, not a value, so
+    # the choices are already correct — never rewrite them. This protects the
+    # true/false and "which equation" items (answer "A"/"B", worded options).
+    if _re.fullmatch(r"[A-Ha-h]", a):
+        return
+    # 1) A numeric answer we can verify: from the structured bar, or a plain-integer
+    #    answer whose options are ALL numbers. Rebuild so the answer is always a
+    #    choice (with near-miss distractors) — covers computation, word problems,
+    #    and find-the-unknown. Leaves true/false (worded) options alone.
     ans_num = bar_answer(it["bar"]) if isinstance(it.get("bar"), dict) else None
-    if ans_num is None:
-        a = str(it.get("answer", "")).strip()
-        if _re.fullmatch(r"-?\d+", a):   # a clean integer, not "7 apples" / "3+4"
-            ans_num = int(a)
+    all_numeric = all(_re.fullmatch(r"-?\d+", str(c).strip()) for c in ch)
+    if ans_num is None and all_numeric and _re.fullmatch(r"-?\d+", a):
+        ans_num = int(a)
     if ans_num is not None:
         it["answer"] = str(ans_num)
         it["choices"] = bar_choices(ans_num, seed=seed)
         return
     # 2) Worded / non-numeric answer: make sure the stated answer is a choice.
-    a = str(it.get("answer", "")).strip()
     if a and not any(str(c).strip() == a for c in ch):
         ch = [str(c) for c in ch]
         ch[-1] = a                       # replace a distractor with the real answer
