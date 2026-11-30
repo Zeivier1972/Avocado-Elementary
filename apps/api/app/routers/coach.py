@@ -3220,6 +3220,7 @@ def _color_for(grade: str, pct: float | None) -> dict:
 async def import_results(
     form_id: str,
     file: UploadFile = File(...),
+    force: bool = False,
     db: Session = Depends(get_db),
     user: User = Depends(_require_coach),
 ):
@@ -3251,6 +3252,14 @@ async def import_results(
     # teacher from the roster — scoped to THIS test's grade, so a duplicate
     # student id can't pull in another grade's teacher (the Kinder-on-Grade-1 bug).
     _fill_teacher_from_roster(db, user.tenant_id, res["rows"], grade=f.grade)
+    # Wrong-grade guard: Kindergarten results uploaded to a Grade 1 test get
+    # scored against the wrong answer key and land in the wrong grade's DI
+    # groups. If most students the roster recognises are in another grade,
+    # stop and say so (force=true overrides, e.g. a deliberate below-grade test).
+    if not force:
+        wrong = _grade_mismatch(db, user.tenant_id, f, res["rows"])
+        if wrong:
+            raise HTTPException(409, wrong)
     # Replace ONLY the students in this file (matched by id — leading zeros
     # ignored — or by name), leaving every other class's results for this test
     # intact. This makes a per-class re-upload safe: it updates Nieves without
@@ -3293,6 +3302,97 @@ async def import_results(
             "questions_matched": detected.get("questions_matched", 0),
             "format": detected.get("format", "item_level"),
             "note": note}
+
+
+def _norm_grade_key(g) -> str:
+    g = str(g or "").strip().upper().replace("GRADE", "").strip()
+    if g in ("0", "00", "K", "KG", "KINDER", "KINDERGARTEN"):
+        return "K"
+    return g.lstrip("0") or g
+
+
+def _grade_label(g: str) -> str:
+    return "Kindergarten" if g == "K" else f"Grade {g}"
+
+
+def _roster_students_for_rows(db, tenant_id, rows) -> list:
+    """Roster Student for each results row that matches (district id, then
+    name in either order). Unmatched rows are skipped."""
+    students = active_students(
+        db.query(Student).filter(Student.tenant_id == tenant_id)).all()
+    by_did = {_id_key(s.district_student_id): s for s in students if s.district_student_id}
+    by_name = {}
+    for s in students:
+        by_name[_name_key(f"{s.first_name} {s.last_name}")] = s
+    out = []
+    for r in rows:
+        sid = r.get("student_id") if isinstance(r, dict) else r.student_id
+        nm = r.get("student_name") if isinstance(r, dict) else r.student_name
+        stu = by_did.get(_id_key(sid)) or by_name.get(_name_key(nm or ""))
+        if stu:
+            out.append(stu)
+    return out
+
+
+def _grade_mismatch(db, tenant_id, f: AssessmentForm, rows) -> str:
+    """A message when most roster-matched students in this upload are NOT in
+    the test's grade; '' when the grades agree or too few students match."""
+    want = _norm_grade_key(f.grade)
+    matched = _roster_students_for_rows(db, tenant_id, rows)
+    if len(matched) < 3 or not want:
+        return ""
+    counts: dict = {}
+    for s in matched:
+        g = _norm_grade_key(s.grade_level)
+        counts[g] = counts.get(g, 0) + 1
+    other = sum(n for g, n in counts.items() if g != want)
+    if other / len(matched) <= 0.5:
+        return ""
+    top = max((g for g in counts if g != want), key=lambda g: counts[g])
+    return (f"These results look like {_grade_label(top)} students "
+            f"({counts[top]} of {len(matched)} matched on the roster), but this test is "
+            f"{_grade_label(want)} {f.topic_code}. Nothing was saved. Upload them to the "
+            f"{_grade_label(top)} test instead (add its answer key first if it isn't there).")
+
+
+@router.delete("/assessments/{form_id}/results")
+def delete_results(
+    form_id: str,
+    teacher: list[str] = Query(default=[]),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Remove the results of one or more classes (by teacher) from this test —
+    e.g. a class uploaded to the wrong grade's test. Also removes the topic
+    score those students got in Reports/Goal Analysis from this test, so
+    re-uploading them to the right test starts clean. No teacher = every class."""
+    f = db.get(AssessmentForm, form_id)
+    if not f or f.tenant_id != user.tenant_id:
+        raise HTTPException(404, "Assessment not found")
+    wanted = {(t or "").strip() for t in teacher}
+    q = db.query(TopicResult).filter(TopicResult.form_id == f.id)
+    rows = [r for r in q.all()
+            if not wanted or (r.teacher_name or "—").strip() in wanted
+            or (r.teacher_name or "").strip() in wanted]
+    students = _roster_students_for_rows(db, user.tenant_id, rows)
+    period = _topic_period(f.topic_code)
+    subject = (f.subject or "MATH").upper()
+    unlinked = 0
+    for stu in {s.id: s for s in students}.values():
+        unlinked += db.query(StudentAssessment).filter(
+            StudentAssessment.tenant_id == user.tenant_id,
+            StudentAssessment.student_id == stu.id,
+            StudentAssessment.source == "TOPIC",
+            StudentAssessment.subject == subject,
+            StudentAssessment.period == period,
+            StudentAssessment.label == f.topic_code).delete()
+    for r in rows:
+        db.delete(r)
+    db.commit()
+    audit(db, actor=user, action="delete", entity_type="topic_results",
+          entity_id=f.id, purpose="topic_test_results")
+    return {"removed": len(rows), "classes": sorted({r.teacher_name or "—" for r in rows}),
+            "unlinked_from_reports": unlinked}
 
 
 def _topic_period(topic_code: str) -> str:

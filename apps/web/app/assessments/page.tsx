@@ -132,7 +132,18 @@ export default function AssessmentsPage() {
     try {
       const form = new FormData();
       form.append("file", file);
-      const r = await api.importResults(id, form);
+      let r: any;
+      try {
+        r = await api.importResults(id, form);
+      } catch (err) {
+        const msg = (err as Error).message || "";
+        // 409 = the students look like another grade (wrong test picked).
+        if (!msg.startsWith("409")) throw err;
+        let detail = msg;
+        try { detail = JSON.parse(msg.slice(msg.indexOf("{"))).detail || msg; } catch {}
+        if (!confirm(`⚠ ${detail}\n\nUpload to THIS test anyway?`)) return;
+        r = await api.importResults(id, form, true);
+      }
       setResults(await api.getResults(id));
       const scored =
         r.format === "benchmark_summary"
@@ -463,7 +474,24 @@ export default function AssessmentsPage() {
         )}
 
         {/* Results analysis */}
-        {results && <ResultsPanel data={results} onClose={() => setResults(null)} />}
+        {results && (
+          <ResultsPanel
+            data={results}
+            onClose={() => setResults(null)}
+            onRemoveClass={async (teacher: string) => {
+              const id = results?.form?.id;
+              if (!id) return;
+              if (!confirm(`Remove ${teacher}'s results from this test?\n\nUse this when a class was uploaded to the wrong test or grade. Their scores on this test are also removed from Reports; nothing else is touched. You can then upload them to the right test.`)) return;
+              try {
+                const r = await api.deleteClassResults(id, [teacher]);
+                setResults(await api.getResults(id));
+                alert(`Removed ${r.removed} students (${teacher}).`);
+              } catch (err) {
+                alert("Could not remove: " + (err as Error).message);
+              }
+            }}
+          />
+        )}
 
         {hasData && (
           <p className="text-xs text-gray-400">
@@ -478,7 +506,15 @@ export default function AssessmentsPage() {
   );
 }
 
-function ResultsPanel({ data, onClose }: { data: any; onClose: () => void }) {
+function ResultsPanel({
+  data,
+  onClose,
+  onRemoveClass,
+}: {
+  data: any;
+  onClose: () => void;
+  onRemoveClass?: (teacher: string) => void;
+}) {
   const f = data.form;
   const a = data.analysis;
   const [groups, setGroups] = useState<any[] | null>(null);
@@ -726,6 +762,16 @@ function ResultsPanel({ data, onClose }: { data: any; onClose: () => void }) {
                       >
                         ➕ Add students
                       </a>
+                    )}
+                    {onRemoveClass && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveClass(c.teacher)}
+                        title="Remove this class's results from this test (e.g. uploaded to the wrong grade)"
+                        className="block text-[11px] font-normal text-red-600 hover:underline mt-0.5"
+                      >
+                        🗑 Remove from this test
+                      </button>
                     )}
                   </td>
                   <td className="px-3 py-2.5 text-gray-500">{c.students}</td>
