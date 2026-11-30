@@ -171,8 +171,15 @@ export const api = {
   deleteTopicTest: (id: string) =>
     req(`/coach/assessments/${id}`, { method: "DELETE" }),
   getResults: (id: string) => req(`/coach/assessments/${id}/results`),
-  importResults: (id: string, form: FormData) =>
-    req(`/coach/assessments/${id}/results`, { method: "POST", body: form }),
+  importResults: (id: string, form: FormData, force = false) =>
+    req(`/coach/assessments/${id}/results${force ? "?force=true" : ""}`, { method: "POST", body: form }),
+  // Remove one or more classes' results from a test (e.g. uploaded to the wrong grade).
+  deleteClassResults: (id: string, teachers: string[]) =>
+    req(
+      `/coach/assessments/${id}/results?` +
+        teachers.map((t) => `teacher=${encodeURIComponent(t)}`).join("&"),
+      { method: "DELETE" }
+    ),
   coachHome: () => req("/coach/home"),
   teacherHub: (id: string) => req(`/coach/teacher/${id}/hub`),
   teacherNotes: (id: string) => req(`/coach/teacher/${id}/notes`),
