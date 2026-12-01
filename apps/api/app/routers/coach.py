@@ -2979,12 +2979,17 @@ def delete_assessment(
     if not f or f.tenant_id != user.tenant_id:
         raise HTTPException(404, "Assessment not found")
     db.query(AssessmentItem).filter(AssessmentItem.form_id == f.id).delete()
+    # Also remove this test's stored RESULTS — otherwise they are orphaned (they
+    # point at a form that no longer exists) and a wrong-grade upload can't be
+    # cleaned by deleting the test.
+    results_removed = db.query(TopicResult).filter(
+        TopicResult.form_id == f.id).delete()
     name = f.test_name
     db.delete(f)
     db.commit()
     audit(db, actor=user, action="delete", entity_type="assessment_form",
           entity_id=form_id, purpose="assessment_management")
-    return {"deleted": True, "test_name": name}
+    return {"deleted": True, "test_name": name, "results_removed": results_removed}
 
 
 # --- Topic-test RESULTS: score, color-code, most-missed, per class/student ----
