@@ -1970,6 +1970,41 @@ def _di_target(by_standard: list) -> dict:
             "needs_di": needs, "note": note}
 
 
+def _name_key(name: str) -> tuple:
+    """Order-independent key for a teacher name ('Chatterton Claudia' ==
+    'Claudia, Chatterton'), so results names match the master-schedule names."""
+    import re as _re
+    return tuple(sorted(t for t in _re.split(r"[\s,]+", (name or "").lower()) if t))
+
+
+def _wrong_grade_teachers(db, f: AssessmentForm) -> set:
+    """Teacher names in THIS form's results that the Master Schedule places in a
+    DIFFERENT grade than the form (e.g. Kindergarten teachers on a Grade-1 test).
+    Teachers the schedule doesn't know are never excluded, so it only removes a
+    teacher we can positively show belongs to another grade. Empty when there's
+    no schedule to check against."""
+    fg = (f.grade or "").strip().upper()
+    if not fg:
+        return set()
+    sched: dict = {}
+    for name, g in db.query(ScheduleBlock.teacher_name, ScheduleBlock.grade).filter(
+            ScheduleBlock.tenant_id == f.tenant_id).all():
+        k = _name_key(name)
+        if k:
+            sched.setdefault(k, set()).add((g or "").strip().upper())
+    if not sched:
+        return set()
+    bad = set()
+    for (name,) in db.query(TopicResult.teacher_name).filter(
+            TopicResult.form_id == f.id).distinct().all():
+        if not name:
+            continue
+        grades = sched.get(_name_key(name))
+        if grades and fg not in grades:   # known to the schedule, but not this grade
+            bad.add(name)
+    return bad
+
+
 def _di_grouping(db, f: AssessmentForm) -> list:
     """Recommend which classes can SHARE one DI packet vs. need their own, by
     comparing what each class actually missed. Classes with the same weakest
@@ -1977,8 +2012,11 @@ def _di_grouping(db, f: AssessmentForm) -> list:
     generates one packet for the group instead of three identical ones.
     Deterministic (no AI / no tokens)."""
     a = _results_analysis(db, f)
+    bad = _wrong_grade_teachers(db, f)   # drop other-grade (e.g. Kinder) classes
     reteach, enrichment, unmatched = [], [], []
     for c in a.get("classes", []):
+        if c.get("teacher") in bad:
+            continue
         prof = {"teacher": c["teacher"],
                 # Use the EVIDENCE-BACKED target (weakest standard with >=2
                 # questions), not a 1-question artifact.
@@ -2047,6 +2085,10 @@ def _class_missed_on_standard(db, f: AssessmentForm, standard: str,
     tl = _teachers_list(teacher)
     if tl:
         q = q.filter(TopicResult.teacher_name.in_(tl))
+    else:
+        bad = _wrong_grade_teachers(db, f)
+        if bad:
+            q = q.filter(~TopicResult.teacher_name.in_(bad))
     rows = q.all()
     items = {it.position: it for it in db.query(AssessmentItem).filter(
         AssessmentItem.form_id == f.id).all()}
@@ -2075,6 +2117,10 @@ def _class_top_missed(db, f: AssessmentForm, teacher: str = "", limit: int = 8) 
     tl = _teachers_list(teacher)
     if tl:
         q = q.filter(TopicResult.teacher_name.in_(tl))
+    else:
+        bad = _wrong_grade_teachers(db, f)
+        if bad:
+            q = q.filter(~TopicResult.teacher_name.in_(bad))
     rows = q.all()
     items = {it.position: it for it in db.query(AssessmentItem).filter(
         AssessmentItem.form_id == f.id).all()}
@@ -2106,6 +2152,10 @@ def _di_students_by_tier(db, f: AssessmentForm, standard: str,
     tl = _teachers_list(teacher)
     if tl:
         q = q.filter(TopicResult.teacher_name.in_(tl))
+    else:
+        bad = _wrong_grade_teachers(db, f)   # keep other-grade classes out of the packet
+        if bad:
+            q = q.filter(~TopicResult.teacher_name.in_(bad))
     for r in q.all():
         by = (r.by_standard or {}).get(standard)
         if by and by.get("possible"):
@@ -3151,6 +3201,12 @@ def _results_analysis(db, f: AssessmentForm) -> dict:
     """Class averages, per-standard mastery, and most-missed questions — grade
     wide and by class — all color-coded, from stored TopicResult rows."""
     rows = db.query(TopicResult).filter(TopicResult.form_id == f.id).all()
+    # Drop rows for teachers the Master Schedule places in another grade (e.g. a
+    # Kindergarten teacher whose class got attached to a Grade-1 test), so this
+    # grade's analysis — averages, classes, most-missed — is not polluted.
+    bad = _wrong_grade_teachers(db, f)
+    if bad:
+        rows = [r for r in rows if r.teacher_name not in bad]
     if not rows:
         return {"students": 0, "classes": [], "by_standard": [],
                 "most_missed": [], "students_list": []}
