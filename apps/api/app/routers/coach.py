@@ -3033,8 +3033,9 @@ async def import_results(
                  "grade Excel with a Student column and one column per question "
                  "(Q1, Q2 …).")
     # If the export carries no teacher/class column, recover each student's
-    # teacher from the roster so per-class results and DI packets still work.
-    _fill_teacher_from_roster(db, user.tenant_id, res["rows"])
+    # teacher from the roster — scoped to THIS test's grade, so a duplicate
+    # student id can't pull in another grade's teacher (the Kinder-on-Grade-1 bug).
+    _fill_teacher_from_roster(db, user.tenant_id, res["rows"], grade=f.grade)
     # Replace ONLY the students in this file (matched by id — leading zeros
     # ignored — or by name), leaving every other class's results for this test
     # intact. This makes a per-class re-upload safe: it updates Nieves without
@@ -3125,23 +3126,54 @@ def _name_key(name: str) -> str:
     return " ".join(sorted(toks))
 
 
-def _fill_teacher_from_roster(db, tenant_id, rows) -> int:
+def _grade_key(g: str) -> str:
+    """Normalize a grade so 'K'/'KG'/'Kinder' == 'K' and '01'/'Grade 1' == '1'."""
+    import re as _re
+    s = _re.sub(r"[^0-9K]", "", str(g or "").upper())
+    if s.startswith("K"):
+        return "K"
+    return s.lstrip("0") or s
+
+
+def _fill_teacher_from_roster(db, tenant_id, rows, grade: str = "") -> int:
     """When the results file has no teacher/class column, look each student up in
     the roster (by district id, then by name) and fill their teacher, so the
     per-class breakdown and DI packets still work. Mutates rows; returns how many
-    teachers were filled."""
+    teachers were filled.
+
+    When `grade` is given it is GRADE-SCOPED: a student is matched only if their
+    grade matches the form's, and on a duplicate district id across grades the
+    form-grade student wins. A match in another grade is NOT used (the row stays
+    unmatched) so a Kinder student can never stamp a Grade-1 result with a
+    Kindergarten teacher. Falls back to grade-agnostic when no student is in the
+    form's grade, so a grade-label mismatch can't blank the whole upload."""
     if not rows or all((r.get("teacher_name") or "").strip() for r in rows):
         return 0
     students = active_students(
         db.query(Student).filter(Student.tenant_id == tenant_id)).all()
-    by_did = {_id_key(s.district_student_id): s
-              for s in students if s.district_student_id}
-    by_name = {}
+    fg = _grade_key(grade)
+    scoped = fg and any(_grade_key(s.grade_level) == fg for s in students)
+
+    def _better(a, b):   # prefer a form-grade student when ids/names collide
+        if not scoped:
+            return False
+        return (_grade_key(a.grade_level) == fg) and (_grade_key(b.grade_level) != fg)
+
+    by_did: dict = {}
+    for s in students:
+        if s.district_student_id:
+            k = _id_key(s.district_student_id)
+            if k not in by_did or _better(s, by_did[k]):
+                by_did[k] = s
+    by_name: dict = {}
+    def _add_name(key, s):
+        if key and (key not in by_name or _better(s, by_name[key])):
+            by_name[key] = s
     for s in students:
         full = f"{s.first_name} {s.last_name}"
-        by_name[full.strip().lower()] = s
-        by_name.setdefault(f"{s.last_name} {s.first_name}".strip().lower(), s)
-        by_name.setdefault(_name_key(full), s)  # order/punctuation-insensitive
+        _add_name(full.strip().lower(), s)
+        _add_name(f"{s.last_name} {s.first_name}".strip().lower(), s)
+        _add_name(_name_key(full), s)   # order/punctuation-insensitive
     tmap = _student_teacher_map(db, tenant_id)
     filled = 0
     for r in rows:
@@ -3152,6 +3184,10 @@ def _fill_teacher_from_roster(db, tenant_id, rows) -> int:
             raw = r.get("student_name") or ""
             nm = " ".join(raw.replace(",", " ").split()).lower()
             stu = by_name.get(nm) or by_name.get(_name_key(raw))
+        # Never label a result with a different grade's teacher — leave it
+        # unmatched instead (shows as 'fix roster', not a Kinder class).
+        if stu and scoped and _grade_key(stu.grade_level) != fg:
+            continue
         if stu and tmap.get(stu.id):
             r["teacher_name"] = tmap[stu.id]
             filled += 1
