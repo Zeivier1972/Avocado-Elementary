@@ -966,6 +966,70 @@ def _render_bar(spec: dict, reveal: bool = True) -> str:
     return _bar_model(bar, reveal=reveal)
 
 
+_MINUS = "−"
+
+
+def _eval_side(expr) -> int | None:
+    """Value of one side of an equation ('47 - 24', '24 + 5', '18')."""
+    s = str(expr or "").replace(_MINUS, "-")
+    toks = _re.findall(r"\d+|[+\-]", s)
+    if not toks or not toks[0].isdigit():
+        return None
+    try:
+        val = int(toks[0])
+        i = 1
+        while i + 1 < len(toks):
+            op, n = toks[i], toks[i + 1]
+            if op not in "+-" or not n.isdigit():
+                break
+            val = val + int(n) if op == "+" else val - int(n)
+            i += 2
+        return val
+    except Exception:
+        return None
+
+
+def _balance_svg(left, right, reveal: bool = True) -> str:
+    """A T-model for true/false equations: each side of the = in its own column
+    with a box to write that side's value, then compare. reveal fills the boxes
+    (worked) or leaves them blank (student evaluates each side)."""
+    W, H = 470, 232
+    mid = W / 2
+    lv, rv = _eval_side(left), _eval_side(right)
+
+    def col(x0, header, expr, val):
+        cx = x0 + mid / 2
+        box_val = str(val) if (reveal and val is not None) else ""
+        disp = _esc(str(expr).replace("-", _MINUS).strip())
+        return (
+            f'<text x="{cx:.0f}" y="30" text-anchor="middle" font-family="Atkinson '
+            f'Hyperlegible, sans-serif" font-weight="700" font-size="13" '
+            f'fill="#38601F">{header}</text>'
+            f'<text x="{cx:.0f}" y="96" text-anchor="middle" font-family="Baloo 2, '
+            f'sans-serif" font-weight="800" font-size="30" fill="#26302A">{disp}</text>'
+            f'<text x="{cx:.0f}" y="150" text-anchor="middle" font-family="Baloo 2, '
+            f'sans-serif" font-weight="800" font-size="22" fill="#6B7A6E">=</text>'
+            f'<rect x="{cx-36:.0f}" y="160" width="72" height="50" rx="8" fill="#fff" '
+            f'stroke="{FRAME}" stroke-width="2"/>'
+            f'<text x="{cx:.0f}" y="196" text-anchor="middle" font-family="Baloo 2, '
+            f'sans-serif" font-weight="800" font-size="30" fill="#26302A">{box_val}</text>')
+
+    parts = [f'<svg width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
+             f'aria-label="balance each side of the equation">']
+    parts.append(f'<line x1="{mid:.0f}" y1="10" x2="{mid:.0f}" y2="214" '
+                 f'stroke="{FRAME}" stroke-width="2"/>')          # the T upright
+    parts.append(f'<line x1="18" y1="44" x2="{W-18}" y2="44" '
+                 f'stroke="{FRAME}" stroke-width="2"/>')          # the T crossbar
+    parts.append(col(0, "Left side", left, lv))
+    parts.append(col(mid, "Right side", right, rv))
+    parts.append(f'<text x="{mid:.0f}" y="228" text-anchor="middle" '
+                 f'font-family="Atkinson Hyperlegible, sans-serif" font-size="12" '
+                 f'fill="#6B7A6E">Same number on both sides → TRUE   ·   '
+                 f'Different → FALSE</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 def svg_model(model: str, spec: dict, reveal: bool = True) -> str:
     """Draw the chosen model for one problem's spec, recovering the numbers from
     the problem text when the structured fields are missing. reveal=False renders a
@@ -976,6 +1040,21 @@ def svg_model(model: str, spec: dict, reveal: bool = True) -> str:
     try:
         if model in ("bar_model", "part_whole", "number_bond"):
             return _render_bar(spec, reveal=reveal)
+        if model in ("balance", "t_chart", "true_false", "equation"):
+            left = spec.get("left")
+            right = spec.get("right")
+            if left is None or right is None:
+                t = _ctx_text(spec)
+                # Pull the first "A = B" equation out of the problem text.
+                m = _re.search(r"([0-9+\-−\s]+?)\s*=\s*([0-9+\-−\s]+)", t)
+                if m:
+                    if left is None:
+                        left = m.group(1).strip()
+                    if right is None:
+                        right = m.group(2).strip()
+            if left is None and right is None:
+                return ""
+            return _balance_svg(left, right, reveal=reveal)
         if model == "five_frame":
             return _five_frame(_val(spec))
         if model == "counters":
@@ -1177,6 +1256,11 @@ def _has_model_fields(spec: dict, model: str) -> bool:
     numbers from the problem text); the others need a structured field."""
     if model in ("bar_model", "part_whole", "number_bond"):
         return True
+    if model in ("balance", "t_chart", "true_false", "equation"):
+        # Can draw from explicit left/right, or recover an "A = B" from the text.
+        if spec.get("left") is not None or spec.get("right") is not None:
+            return True
+        return bool(_re.search(r"[0-9+\-−)]\s*=\s*[0-9+\-−(]", _ctx_text(spec)))
     return (spec.get("value") is not None or "rows" in spec or "a" in spec
             or "whole" in spec or "part_a" in spec)
 
