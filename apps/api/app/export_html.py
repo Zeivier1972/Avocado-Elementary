@@ -15,6 +15,9 @@ import shutil
 import subprocess
 import tempfile
 
+from app import models_svg as _ms
+from app.models_svg import PICTURE_MODELS
+
 GREEN = "#BFE3A0"
 PINK = "#F4B6AC"
 FRAME = "#B9C2AE"
@@ -970,20 +973,34 @@ _MINUS = "−"
 
 
 def _eval_side(expr) -> int | None:
-    """Value of one side of an equation ('47 - 24', '24 + 5', '18')."""
-    s = str(expr or "").replace(_MINUS, "-")
-    toks = _re.findall(r"\d+|[+\-]", s)
+    """Value of one side of an equation ('47 - 24', '6 × 4', '24 ÷ 3 + 2', '18').
+    × and ÷ are done before + and − (order of operations)."""
+    s = (str(expr or "").replace(_MINUS, "-").replace("×", "*").replace("÷", "/")
+         .replace("x", "*").replace("X", "*"))
+    toks = _re.findall(r"\d+|[+\-*/]", s)
     if not toks or not toks[0].isdigit():
         return None
     try:
-        val = int(toks[0])
+        # Fold × / ÷ into terms, then add/subtract the terms.
+        terms, ops = [int(toks[0])], []
         i = 1
         while i + 1 < len(toks):
             op, n = toks[i], toks[i + 1]
-            if op not in "+-" or not n.isdigit():
+            if op not in "+-*/" or not n.isdigit():
                 break
-            val = val + int(n) if op == "+" else val - int(n)
+            if op == "*":
+                terms[-1] = terms[-1] * int(n)
+            elif op == "/":
+                if int(n) == 0 or terms[-1] % int(n):
+                    return None
+                terms[-1] = terms[-1] // int(n)
+            else:
+                ops.append(op)
+                terms.append(int(n))
             i += 2
+        val = terms[0]
+        for op, t in zip(ops, terms[1:]):
+            val = val + t if op == "+" else val - t
         return val
     except Exception:
         return None
@@ -1038,6 +1055,8 @@ def svg_model(model: str, spec: dict, reveal: bool = True) -> str:
     if not isinstance(spec, dict):
         return ""
     try:
+        if model in PICTURE_MODELS:
+            return _ms.draw(model, spec, reveal=reveal)
         if model in ("bar_model", "part_whole", "number_bond"):
             return _render_bar(spec, reveal=reveal)
         if model in ("balance", "t_chart", "true_false", "equation"):
@@ -1046,7 +1065,7 @@ def svg_model(model: str, spec: dict, reveal: bool = True) -> str:
             if left is None or right is None:
                 t = _ctx_text(spec)
                 # Pull the first "A = B" equation out of the problem text.
-                m = _re.search(r"([0-9+\-−\s]+?)\s*=\s*([0-9+\-−\s]+)", t)
+                m = _re.search(r"([0-9+\-−×÷*/\s]+?)\s*=\s*([0-9+\-−×÷*/\s]+)", t)
                 if m:
                     if left is None:
                         left = m.group(1).strip()
@@ -1193,6 +1212,7 @@ _CSS = """
 .pbreak{break-before:page;page-break-before:always;}
 /* Cap model art so one diagram can't push a page over. */
 .example svg,.prob svg,.modelsteps svg,.cobjs svg,.drawbox svg{max-height:2.3in;width:auto;}
+.refchart svg{max-height:3.2in;}
 .tier{margin-top:0;padding:12px 14px 0;}.day{margin:0 0 6px;}.phase{margin:8px 0 5px;}
 .phase-body{padding-left:14px;}.example,.prob{padding:8px 12px;}.modelsteps{padding:8px 12px;}
 .grid{gap:9px;}.drawbox{min-height:56px;}
@@ -1211,6 +1231,7 @@ body{font-size:11pt;}
 .phase,.day,.mslabel,.practicelabel{break-after:avoid;}.day{break-inside:avoid;}
 .pbreak{break-before:page;page-break-before:always;}
 .example svg,.prob svg,.modelsteps svg,.cobjs svg,.drawbox svg{max-height:2.3in;width:auto;}
+.refchart svg{max-height:3.2in;}
 .cobjs{padding:4px 0 8px;}.cobjs svg{max-height:2in;}
 .cchoice{padding:5px 10px;gap:10px;}.cchoice svg{height:118px;width:auto;}
 .citem{padding:10px 12px;}.cq{font-size:14px;margin:0 0 6px;}.cnote{margin:2px 0 6px;}
@@ -1260,7 +1281,9 @@ def _has_model_fields(spec: dict, model: str) -> bool:
         # Can draw from explicit left/right, or recover an "A = B" from the text.
         if spec.get("left") is not None or spec.get("right") is not None:
             return True
-        return bool(_re.search(r"[0-9+\-−)]\s*=\s*[0-9+\-−(]", _ctx_text(spec)))
+        return bool(_re.search(r"[0-9+\-−×÷)]\s*=\s*[0-9+\-−×÷(]", _ctx_text(spec)))
+    if model in PICTURE_MODELS:
+        return _ms.has_fields(model, spec)
     return (spec.get("value") is not None or "rows" in spec or "a" in spec
             or "whole" in spec or "part_a" in spec)
 
@@ -1331,6 +1354,51 @@ def _review_practice_letter(p: dict) -> str:
     return ""
 
 
+def _review_model(block: dict) -> str:
+    """The model that fits a review block's standard (stored at generation, else
+    worked out from the code/description)."""
+    m = block.get("suggested_model")
+    if m:
+        return m
+    try:
+        from app.ai import suggest_di_model
+        return suggest_di_model(block.get("code", ""), block.get("description", ""), "")
+    except Exception:
+        return ""
+
+
+# Drawn on practice too: the picture models, plus the T-chart (its boxes stay
+# blank on practice, so it never gives the answer away).
+_PRACTICE_MODELS = PICTURE_MODELS | {"balance", "t_chart", "true_false", "equation"}
+
+
+def _review_practice_html(p: dict, smodel: str) -> str:
+    pm = p.get("model") or smodel
+    if pm in _PRACTICE_MODELS and _has_model_fields(p, pm):
+        return _problem_html(pm, {**p, "model": pm, "show_model": True})
+    return _problem_html("none", {**p, "show_model": False})
+
+
+def _reference_chart(model: str, spec: dict | None = None, code: str | None = None) -> str:
+    """A 'know these' chart so students SEE every type before working: all the
+    MA.3.GR.1.1 lines, or the MA.3.GR.1.2 quadrilaterals. The chart names each
+    type, so it goes with the teaching example only, never practice."""
+    c = (code or "").upper()
+    spec = spec or {}
+    if model == "lines" or "GR.1.1" in c and c.startswith("MA.3"):
+        fig = str(spec.get("figure") or "").lower().replace(" ", "_")
+        if fig in ("all", "chart"):
+            return ""  # the example itself is already the chart
+        chart = _ms.lines_chart(highlight=fig)
+        title = "Know your lines"
+    elif (model == "shape" and "GR.1.2" in c) or (c.startswith("MA.3") and "GR.1.2" in c):
+        chart = _ms.shapes_chart(highlight=str(spec.get("shape") or "").lower())
+        title = "Know your quadrilaterals"
+    else:
+        return ""
+    return (f'<div class="modelsteps refchart"><div class="mslabel">{title}</div>{chart}</div>')
+
+
 def _render_review(out: list, packet: dict) -> None:
     """Render a cumulative PM2 REVIEW packet: an intro, then one section per DOMAIN,
     each holding, for every tested standard, a worked study example (answer shown)
@@ -1377,8 +1445,11 @@ def _render_review(out: list, packet: dict) -> None:
             # Self-contained phaseblock (never splits), so the worked example stays
             # intact while the standard as a whole can still break across pages.
             w = s.get("worked") or {}
+            smodel = _review_model(s)
             if w:
-                wm = w.get("model")
+                wm = w.get("model") or smodel
+                if wm and not _has_model_fields(w, wm) and smodel and _has_model_fields(w, smodel):
+                    wm = smodel
                 wvis = (svg_model(wm, w, reveal=True)
                         if wm and _has_model_fields(w, wm) else "")
                 wsteps = _steps_html(w.get("steps"))
@@ -1391,7 +1462,8 @@ def _render_review(out: list, packet: dict) -> None:
                            '<span class="pn" style="background:%s">★</span>'
                            '<h3>Worked example</h3><span class="gr">Study this</span>'
                            '</div>' % color)
-                out.append('<div class="phase-body"><div class="example">'
+                out.append('<div class="phase-body">' + _reference_chart(wm or smodel, w, s.get("code"))
+                           + '<div class="example">'
                            '<div class="tag">Worked example — study how it is done</div>'
                            f'<p class="q" style="width:100%;">{_esc(w.get("problem"))}</p>'
                            + wvis + ans_line + '</div>' + steps_block
@@ -1400,8 +1472,10 @@ def _render_review(out: list, packet: dict) -> None:
             practice = s.get("practice") or []
             letters = []
             if practice:
-                cards = "".join(_problem_html("none", {**p, "show_model": False})
-                                for p in practice)
+                # Practice keeps its picture when the picture IS the question (read
+                # the clock, name the shaded fraction, find the area, name the
+                # line); other models stay off so they don't give the answer away.
+                cards = "".join(_review_practice_html(p, smodel) for p in practice)
                 out.append('<div class="phase"><span class="pn" '
                            'style="background:%s">✎</span><h3>Practice</h3>'
                            '<span class="gr">Your turn</span></div>' % color)
@@ -1710,7 +1784,8 @@ def render_di_packet_html(packet: dict, for_pdf: bool = False) -> str:
                                f'<div class="steps">{wsteps}</div></div>'
                                if wsteps else "")
                 out.append('<div class="phaseblock"><div class="phase"><span class="pn" style="background:%s">1</span><h3>Watch it</h3><span class="gr">I do</span></div>' % hexc)
-                out.append('<div class="phase-body"><div class="example"><div class="tag">Model this with students</div>'
+                out.append('<div class="phase-body">' + _reference_chart(dmodel, w)
+                           + '<div class="example"><div class="tag">Model this with students</div>'
                            + wvis
                            + f'<div class="st">{_esc(w.get("statement"))}</div></div>'
                            + steps_block + '</div></div>')
@@ -1720,8 +1795,11 @@ def render_di_packet_html(packet: dict, for_pdf: bool = False) -> str:
             if tr:
                 out.append('<div class="phaseblock"><div class="phase"><span class="pn" style="background:%s">2</span><h3>Try it</h3><span class="gr">We do</span></div>' % hexc)
                 steps = _steps_html(tr.get("steps"), asd)
+                # Picture models (clock, fractions, area, lines…) are the question
+                # itself, so they are drawn at every grade.
                 trvis = (svg_model(dmodel, tr, reveal=False)
-                         if scaffold and _has_model_fields(tr, dmodel) else "")
+                         if (scaffold or dmodel in _PRACTICE_MODELS)
+                         and _has_model_fields(tr, dmodel) else "")
                 out.append(f'<div class="phase-body"><div class="prob"><p class="q">{_esc(tr.get("problem"))}</p>'
                            + trvis
                            + (f'<div class="steps">{steps}</div>' if steps else "")
@@ -1731,7 +1809,7 @@ def render_di_packet_html(packet: dict, for_pdf: bool = False) -> str:
             oyo = day.get("on_your_own") or []
             if oyo:
                 out.append('<div class="phase"><span class="pn" style="background:%s">3</span><h3>On your own</h3><span class="gr">You do</span></div>' % hexc)
-                oyo_model = dmodel if scaffold else "none"
+                oyo_model = dmodel if (scaffold or dmodel in _PRACTICE_MODELS) else "none"
                 cards = "".join(_problem_html(oyo_model, p) for p in oyo)
                 extra = _extra_review_html(packet)
                 label = ("Do each problem. Use the same steps."

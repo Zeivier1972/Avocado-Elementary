@@ -1467,16 +1467,27 @@ _DI_MODELS = ("ten_frame", "pairing", "base_ten", "array", "number_line",
               "equal_teams", "bar_model", "none")
 
 
+def _ms_guide() -> str:
+    from app.models_svg import MODEL_GUIDE
+    return MODEL_GUIDE
+
+
 def suggest_di_model(code: str, description: str, grade: str = "") -> str:
     """A sensible default visual model for a benchmark, from its strand + words.
     Grade-aware: Kindergarten counts by ONES to 5, so it uses five-frames /
     countable objects — never ten-frames or base-ten (no grouping by ten yet)."""
     c = (code or "").upper()
     d = (description or "").lower()
-    if (grade or "").upper() == "K":
+    if (grade or "").upper() == "K" or ".K." in c:
+        if ".GR." in c:
+            return "shape"
         # K Topic assessments are count-to-5: a set of counters in a FIVE-frame,
         # or countable objects. Match the test — never tens/base-ten.
         return "five_frame"
+    # Standards whose picture IS the skill — the model teachers use to teach it.
+    picture = _picture_model(c, d)
+    if picture:
+        return picture
     # Equal-sign reasoning — true/false equations (MA.1/2.AR.2.1-2.2, MA.3.AR.2.2)
     # AND find-the-unknown in an equation with the unknown in any position,
     # including two-sided equations (MA.1.AR.2.3, MA.2.AR.2.2, MA.3.AR.2.3). These
@@ -1503,6 +1514,61 @@ def suggest_di_model(code: str, description: str, grade: str = "") -> str:
     if "real-world" in d or "word problem" in d or "problems" in d:
         return "bar_model"
     return "ten_frame"
+
+
+def _picture_model(c: str, d: str) -> str:
+    """Time -> clock; fractions -> circles / bars / number lines; area -> unit
+    grids; perimeter -> labeled figures; measuring -> ruler / beaker /
+    thermometer; lines -> line types; shapes; data -> graphs. '' if none fits."""
+    # Time
+    if "elapsed time" in d:
+        return "elapsed_time"
+    if "clock" in d or "tell and write time" in d or ".M.2.1" in c and "time" in d:
+        return "clock"
+    # Fractions
+    if ".FR." in c or "fraction" in d or "halves" in d or "fourths" in d:
+        if ".FR.2.1" in c or "plot" in d or "number line" in d:
+            return "fraction_line"
+        if ".FR.2.2" in c or "equivalent" in d or "compare" in d:
+            return "fraction_bar"
+        if c.startswith("MA.1.") or c.startswith("MA.2.") or "circles" in d:
+            return "fraction_circle"
+        return "fraction_bar"
+    # Area / perimeter
+    if "perimeter" in d and "area" not in d:
+        return "perimeter"
+    if "area" in d and ("unit square" in d or "covering" in d):
+        return "area_grid"
+    if "area" in d and "multiplication formula" in d:
+        return "area_grid"
+    if "perimeter" in d and "area" in d:
+        return "area_grid" if "composite" in d else "perimeter"
+    if "area" in d:
+        return "area_grid"
+    # Geometry
+    if ("lines" in d and ("ray" in d or "parallel" in d or "perpendicular" in d)):
+        return "lines"
+    if ".GR.1." in c or "quadrilateral" in d or "symmetry" in d or "two-dimensional figure" in d:
+        return "shape"
+    # Measurement
+    if ".M.1." in c or "measure" in d:
+        if "beaker" in d or "liquid" in d and "measure" in d:
+            return "ruler"  # day/problem may switch to beaker/thermometer
+        if "four operations" in d or "real-world problems" in d:
+            return ""
+        return "ruler"
+    if "temperature" in d and "thermometer" in d:
+        return "thermometer"
+    # Data
+    if ".DP." in c:
+        if "bar graph" in d:
+            return "bar_graph"
+        if "line plot" in d:
+            return "line_plot"
+        if "pictograph" in d or "picture graph" in d:
+            return "picture_graph"
+        return "tally"
+    return ""
 
 
 _DI_PACKET_SCHEMA = (
@@ -1660,7 +1726,8 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
             f"position, including two-sided ones — write the unknown as a box, e.g. "
             f"\"left\":\"[] + 8\",\"right\":\"68 - 37\" or \"left\":\"54 - 16\","
             f"\"right\":\"49 - []\".\n"
-            f"  - bar_model: choose the RIGHT bar per problem and put it on the "
+            + _ms_guide()
+            + f"  - bar_model: choose the RIGHT bar per problem and put it on the "
             f"problem as a \"bar\" object — DO NOT force a two-part bar onto a "
             f"problem that isn't a simple part-part-whole:\n"
             f"      • simple join / separate / missing addend -> "
@@ -1710,7 +1777,13 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
             f"Only WATCH IT is drawn for the student — it is the worked example, so put "
             f"the day-model's numeric fields ON watch_it. Try it and On your own are "
             f"the STUDENT's to draw and solve, so they carry NO numeric fields and no "
-            f"picture.\n\n"
+            f"picture — EXCEPT the picture models (clock, elapsed_time, fraction_circle, "
+            f"fraction_bar, fraction_line, area_grid, area_model, perimeter, ruler, "
+            f"beaker, thermometer, lines, shape, bar_graph, picture_graph, line_plot, "
+            f"tally): there the picture IS the question (read this clock, which "
+            f"fraction is shaded, find the area, name this line), so EVERY try_it, "
+            f"on_your_own and exit_ticket problem MUST carry that model's fields for "
+            f"ITS OWN picture. The drawing never prints the answer.\n\n"
             f"SCAFFOLDED MODELING (this is what makes it teachable): watch_it is not "
             f"just a picture — give it a \"steps\" list that WALKS THE METHOD one move "
             f"at a time (e.g. 'Step 1: draw 3 rows', 'Step 2: put 4 dots in each row', "
@@ -1980,13 +2053,27 @@ def _review_domain_blocks(client, domain: dict, grade: str,
         f"exactly one of them (verbatim); distractors are plausible near-miss values "
         f"(common student errors).\n"
         f"{range_rule}{k_rule}"
-        f"OPTIONAL VISUAL on the worked example only: you MAY add a \"model\" (and its "
-        f"numeric fields) to 'worked' to illustrate the method; the suggested model "
-        f"per benchmark is: {model_hint}. Allowed models and their fields — array "
-        f"(\"rows\",\"cols\"), equal_groups (\"a\",\"b\"), number_line "
+        f"VISUAL MODEL — REQUIRED: kids learn each standard through ITS model, so "
+        f"every 'worked' example MUST carry a \"model\" and that model's fields, "
+        f"using the model that fits the benchmark: {model_hint}. Time -> clock "
+        f"(elapsed time -> elapsed_time); fractions -> fraction_circle / "
+        f"fraction_bar / fraction_line; area -> area_grid; perimeter -> perimeter; "
+        f"measuring -> ruler / beaker / thermometer; true/false equations -> balance "
+        f"(the T-chart); MA.3.GR.1.1 -> lines (worked uses \"figure\":\"all\" or "
+        f"one figure); quadrilaterals / symmetry -> shape; data -> bar_graph / "
+        f"picture_graph / line_plot / tally. Allowed models and their fields:\n"
+        f"  - array (\"rows\",\"cols\"), equal_groups (\"a\",\"b\"), number_line "
         f"(\"value\",\"max\"), five_frame/ten_frame/counters/base_ten/pairing "
-        f"(\"value\"), balance for true/false equations (\"left\",\"right\" strings), "
-        f"bar_model (a \"bar\" object). Practice problems carry NO model fields.\n\n"
+        f"(\"value\"), balance for true/false equations (\"left\",\"right\" "
+        f"strings, × and ÷ allowed), bar_model (a \"bar\" object)\n"
+        f"{_ms_guide()}"
+        f"PRACTICE PICTURES: when the benchmark's model is a picture model (clock, "
+        f"elapsed_time, fraction_*, area_grid, area_model, perimeter, ruler, beaker, "
+        f"thermometer, lines, shape, bar_graph, picture_graph, line_plot, tally) the "
+        f"picture IS the question — EVERY practice problem MUST also carry "
+        f"\"model\" and its fields for its OWN picture (its own time, fraction, "
+        f"rows/cols, figure…). The practice picture never prints the answer. Other "
+        f"models: practice problems carry NO model fields.\n\n"
         f"Return ONLY a JSON array, one object per benchmark above, matching:\n"
         f"{_REVIEW_SCHEMA}\n{_PLAIN}")
     arr, _ = _llm_json(
@@ -2007,6 +2094,7 @@ def _review_domain_blocks(client, domain: dict, grade: str,
             continue
         b["code"] = code
         b["description"] = desc.get(code, "")
+        b["suggested_model"] = suggest_di_model(code, desc.get(code, ""), grade)
         out.append(b)
     return out
 
