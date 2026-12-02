@@ -1309,6 +1309,126 @@ def _extra_review_html(packet: dict) -> str:
             f'<div class="grid">{cards}</div>')
 
 
+_REVIEW_DOMAIN_COLORS = ["#2E86C1", "#117A65", "#B9770E", "#8E44AD",
+                         "#C0392B", "#1F8A70", "#2C3E92"]
+
+
+def _review_practice_letter(p: dict) -> str:
+    """The answer-key letter for a review practice item (A/B/C/…), matching its
+    answer to its choices; '' when there are no choices."""
+    choices = p.get("choices")
+    ans = p.get("answer")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    a = str(ans or "").strip()
+    letters = "ABCDEFGH"
+    # A bare letter answer ("B") keys directly; otherwise match the option text.
+    if len(a) == 1 and a.upper() in letters[:len(choices)]:
+        return a.upper()
+    for i, ch in enumerate(choices[:8]):
+        if str(ch).strip() == a:
+            return letters[i]
+    return ""
+
+
+def _render_review(out: list, packet: dict) -> None:
+    """Render a cumulative PM2 REVIEW packet: an intro, then one section per DOMAIN,
+    each holding, for every tested standard, a worked study example (answer shown)
+    and a few practice problems (answer hidden). A teacher answer key closes it."""
+    domains = packet.get("domains") or []
+    nmax = packet.get("number_max")
+    total_std = sum(len(d.get("standards") or []) for d in domains)
+    intro = (f"This packet reviews <b>every standard your class has been tested on "
+             f"so far</b> — {total_std} benchmark(s) across {len(domains)} domain(s) "
+             f"from the topic tests and FAST — to get students ready for "
+             f"<b>FAST PM2</b>. Each standard has a <b>worked example</b> to study, "
+             f"then <b>practice</b> to try. ")
+    if nmax:
+        intro += f"Numbers stay within <b>0–{nmax}</b>. "
+    out.append(f'<div class="missed">{intro}The teacher <b>answer key</b> is on the '
+               f'last page.</div>')
+    if not domains:
+        out.append('<div class="missed" style="border-left-color:#C0392B;">'
+                   '<b>No tested standards found yet.</b> Upload this grade\'s topic-'
+                   'test answer keys (and/or a FAST item export) so the review can '
+                   'cover what has been assessed.</div>')
+        out.append('</div></body></html>')
+        return
+
+    key_rows = []  # (domain color, code, [letters/answers]) for the answer key
+    for di, dom in enumerate(domains):
+        color = _REVIEW_DOMAIN_COLORS[di % len(_REVIEW_DOMAIN_COLORS)]
+        stds = dom.get("standards") or []
+        pb = "" if di == 0 else " pbreak"
+        out.append(f'<section class="tier{pb}" style="border-top-color:{color}">')
+        out.append(f'<div class="tier-head"><span class="pill" style="background:{color}">'
+                   f'📘 {_esc(dom.get("name"))}</span>'
+                   f'<span class="tier-std">{len(stds)} standard(s)</span></div>')
+        for s in stds:
+            code = _esc(s.get("code"))
+            desc = _esc(s.get("description"))
+            out.append(f'<div class="day" style="background:{color}">{code}'
+                       f'<span class="small">{desc}</span></div>')
+            tip = _esc(s.get("review_tip"))
+            if tip:
+                out.append(f'<div class="tapproach" style="border-left-color:{color}">'
+                           f'<div><b>Remember:</b> {tip}</div></div>')
+            # Worked study example — answer SHOWN (reveal=True), with its steps.
+            # Self-contained phaseblock (never splits), so the worked example stays
+            # intact while the standard as a whole can still break across pages.
+            w = s.get("worked") or {}
+            if w:
+                wm = w.get("model")
+                wvis = (svg_model(wm, w, reveal=True)
+                        if wm and _has_model_fields(w, wm) else "")
+                wsteps = _steps_html(w.get("steps"))
+                steps_block = (f'<div class="modelsteps"><div class="mslabel">How to '
+                               f'solve it</div><div class="steps">{wsteps}</div></div>'
+                               if wsteps else "")
+                ans = _esc(w.get("answer"))
+                ans_line = (f'<div class="st">Answer: {ans}</div>' if ans else "")
+                out.append('<div class="phaseblock"><div class="phase">'
+                           '<span class="pn" style="background:%s">★</span>'
+                           '<h3>Worked example</h3><span class="gr">Study this</span>'
+                           '</div>' % color)
+                out.append('<div class="phase-body"><div class="example">'
+                           '<div class="tag">Worked example — study how it is done</div>'
+                           f'<p class="q" style="width:100%;">{_esc(w.get("problem"))}</p>'
+                           + wvis + ans_line + '</div>' + steps_block
+                           + '</div></div>')  # close phase-body + phaseblock
+            # Practice — student solves; answers hidden here, listed in the key.
+            practice = s.get("practice") or []
+            letters = []
+            if practice:
+                cards = "".join(_problem_html("none", {**p, "show_model": False})
+                                for p in practice)
+                out.append('<div class="phase"><span class="pn" '
+                           'style="background:%s">✎</span><h3>Practice</h3>'
+                           '<span class="gr">Your turn</span></div>' % color)
+                out.append(f'<div class="phase-body"><div class="grid">{cards}</div></div>')
+                for pi, p in enumerate(practice):
+                    lt = _review_practice_letter(p)
+                    letters.append(f"{pi+1}) {lt}" if lt
+                                   else f"{pi+1}) {_esc(p.get('answer'))}")
+            key_rows.append((color, code, letters))
+        out.append('</section>')
+
+    # Teacher answer key — all practice answers, grouped by standard.
+    out.append('<section class="tier pbreak" style="border-top-color:#38601F">')
+    out.append('<div class="tier-head"><span class="pill" style="background:#38601F">'
+               '🔑 Teacher Answer Key</span></div>')
+    out.append('<p class="tier-sub">Practice answers for every standard in this '
+               'review. (Worked examples already show their answer.)</p>')
+    rows = []
+    for color, code, letters in key_rows:
+        ans = ", ".join(letters) if letters else "—"
+        rows.append(f'<div class="prob" style="border-left:5px solid {color};">'
+                    f'<p class="q" style="margin:0;">{code}</p>'
+                    f'<div style="color:var(--muted);font-size:14px;">{ans}</div></div>')
+    out.append(f'<div class="phase-body"><div class="grid">{"".join(rows)}</div></div>')
+    out.append('</section>')
+
+
 _CM_SECTIONS = [
     ("i_do", "I DO — Teacher Models",
      "Work through one together: look carefully, think aloud, then check the answer."),
@@ -1491,6 +1611,15 @@ def render_di_packet_html(packet: dict, for_pdf: bool = False) -> str:
     # own layout (I Do / We Do / CFU / You Do / Exit + OPM), no AI models.
     if packet.get("format") == "count_match":
         _render_count_match(out, packet)
+        out.append('</div></body></html>')
+        return "".join(out)
+
+    # Cumulative PM2 review — its own layout (domains -> standards -> worked +
+    # practice + answer key), not the tier/day DI machinery.
+    if packet.get("format") == "review":
+        _render_review(out, packet)
+        out.append('<div class="foot">Avocado · Grade '
+                   f'{grade} · PM2 Cumulative Review — every standard tested so far</div>')
         out.append('</div></body></html>')
         return "".join(out)
 

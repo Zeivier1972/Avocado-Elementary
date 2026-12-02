@@ -1,0 +1,309 @@
+"use client";
+
+import { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { api, getToken, openDiPacketHtml, downloadDiPacketPdf } from "@/lib/api";
+import CoachHeader from "@/app/_components/CoachHeader";
+
+const GRADES = ["K", "1", "2", "3"];
+const GRADE_LABEL = (g: string) => (g === "K" ? "Kindergarten" : `Grade ${g}`);
+const GRADE_CEILING: Record<string, string> = {
+  PK: "5", K: "5", "1": "20", "2": "100", "3": "1000",
+};
+
+function Pm2ReviewInner() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const [me, setMe] = useState<any>(null);
+  const [build, setBuild] = useState<any>(null);
+  const [grade, setGrade] = useState<string>(params.get("grade") || "K");
+  const [scope, setScope] = useState<any>(null);
+  const [scopeBusy, setScopeBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [numMax, setNumMax] = useState<string>("");
+
+  const [packetId, setPacketId] = useState("");
+  const [packet, setPacket] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    if (!getToken()) {
+      router.push("/");
+      return;
+    }
+    api.health().then(setBuild).catch(() => setBuild(null));
+    api.me().then(setMe).catch((e) => setErr((e as Error).message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Load the scope preview whenever the grade changes.
+  useEffect(() => {
+    setNumMax(GRADE_CEILING[(grade || "").toUpperCase()] ?? "");
+    setScope(null);
+    setPacket(null);
+    setPacketId("");
+    setErr("");
+    if (!getToken()) return;
+    setScopeBusy(true);
+    api
+      .reviewScope(grade)
+      .then(setScope)
+      .catch((e) => setErr((e as Error).message))
+      .finally(() => setScopeBusy(false));
+  }, [grade]);
+
+  async function generate() {
+    setBusy(true);
+    setPacket(null);
+    setErr("");
+    setMsg("Starting… the review is written by AI and can take a few minutes.");
+    try {
+      const nm = numMax.trim() ? parseInt(numMax, 10) : null;
+      const r = await api.createReviewPacket(
+        grade,
+        Number.isFinite(nm as number) ? nm : null
+      );
+      setPacketId(r.packet_id);
+      const start = Date.now();
+      let done = false;
+      for (let i = 0; i < 240; i++) {
+        await new Promise((res) => setTimeout(res, 3000));
+        const secs = Math.round((Date.now() - start) / 1000);
+        let p: any;
+        try {
+          p = await api.getDiPackets(r.packet_id);
+        } catch {
+          continue; // transient blip — keep polling
+        }
+        if (p.status === "ready") {
+          setPacket(p.content);
+          setMsg("");
+          done = true;
+          break;
+        }
+        if (p.status === "error") {
+          setErr(p.error || "Review generation failed. Please try again.");
+          setMsg("");
+          done = true;
+          break;
+        }
+        setMsg(
+          `Still generating… (${secs}s). A full cumulative review covers every ` +
+            `tested standard, so it usually takes 2–6 minutes. You can leave this ` +
+            `open — it will appear when ready.`
+        );
+      }
+      if (!done) {
+        setMsg(
+          "This is taking longer than usual. The review is still being saved on " +
+            "the server — try again in a moment."
+        );
+      }
+    } catch (e) {
+      setErr((e as Error).message);
+      setMsg("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!me) return <div className="p-10 text-gray-500">Loading…</div>;
+
+  const total = scope?.standards_total ?? 0;
+  const domains = scope?.domains ?? [];
+
+  return (
+    <main className="min-h-screen bg-gray-50/60">
+      <CoachHeader me={me} active="" build={build} />
+      <div className="max-w-4xl mx-auto p-6 space-y-5">
+        <div>
+          <a href="/assessments" className="text-sm text-avocado-dark hover:underline">
+            ← Assessments
+          </a>
+          <h1 className="text-xl font-bold text-gray-800 mt-1">
+            📘 PM2 Review Packet — {GRADE_LABEL(grade)}
+          </h1>
+          <p className="text-sm text-gray-500">
+            A cumulative review that covers <b>every standard this grade has been
+            tested on so far</b> — across the topic tests and FAST — to get students
+            ready for the <b>FAST PM2</b> assessment. Weakest domains come first.
+            Each standard has a worked example to study, then practice to try, with a
+            teacher answer key at the end.
+          </p>
+        </div>
+
+        {err && (
+          <div className="bg-red-50 border border-red-100 text-red-700 rounded-xl p-4 text-sm">
+            {err}
+          </div>
+        )}
+
+        {/* Grade + range picker */}
+        <div className="bg-white rounded-2xl border border-gray-100 p-5 flex flex-wrap items-end gap-5">
+          <label className="text-sm">
+            <span className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">
+              Grade
+            </span>
+            <select
+              value={grade}
+              onChange={(e) => setGrade(e.target.value)}
+              className="border border-gray-200 rounded-lg px-3 py-2 text-sm"
+            >
+              {GRADES.map((g) => (
+                <option key={g} value={g}>
+                  {GRADE_LABEL(g)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-sm">
+            <span className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">
+              Biggest number
+            </span>
+            <input
+              value={numMax}
+              onChange={(e) => setNumMax(e.target.value.replace(/[^0-9]/g, ""))}
+              inputMode="numeric"
+              placeholder="auto"
+              className="border border-gray-200 rounded-lg px-3 py-2 text-sm w-28"
+            />
+            <span className="block text-[11px] text-gray-400 mt-1">
+              Caps the numbers used (e.g. K = 5, Grade 1 = 20).
+            </span>
+          </label>
+          <button
+            onClick={generate}
+            disabled={busy || scopeBusy || total === 0}
+            className="ml-auto bg-avocado-dark text-white rounded-xl px-5 py-2.5 text-sm font-semibold disabled:opacity-50"
+          >
+            {busy ? "Generating…" : "📘 Generate PM2 Review"}
+          </button>
+        </div>
+
+        {/* Scope preview */}
+        {scopeBusy && (
+          <div className="text-sm text-gray-500">Loading the standards tested so far…</div>
+        )}
+        {!scopeBusy && scope && total === 0 && (
+          <div className="bg-amber-50 border border-amber-100 text-amber-800 rounded-xl p-4 text-sm">
+            No tested standards found for {GRADE_LABEL(grade)} yet. Upload this
+            grade&apos;s topic-test answer keys (and/or a FAST item export) on the
+            Assessments page so the review can cover what has been assessed.
+          </div>
+        )}
+        {!scopeBusy && total > 0 && !packet && (
+          <div className="bg-white rounded-2xl border border-gray-100 p-5">
+            <div className="text-sm font-semibold text-gray-700">
+              This review will cover {total} standard(s) across {domains.length}{" "}
+              domain(s):
+            </div>
+            <div className="mt-3 space-y-3">
+              {domains.map((d: any) => (
+                <div key={d.strand} className="border border-gray-100 rounded-xl p-3">
+                  <div className="text-sm font-semibold text-avocado-dark">
+                    {d.name}{" "}
+                    <span className="text-gray-400 font-normal">
+                      · {d.standards.length} standard(s)
+                    </span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {d.standards.map((s: any) => (
+                      <span
+                        key={s.code}
+                        title={s.description}
+                        className="inline-flex items-center gap-1 text-[12px] rounded-full border px-2 py-0.5 border-gray-200 bg-gray-50"
+                      >
+                        {s.code}
+                        {s.weak_pct != null && (
+                          <b
+                            className={
+                              s.weak_pct < 50
+                                ? "text-red-600"
+                                : s.weak_pct < 70
+                                ? "text-amber-600"
+                                : "text-green-700"
+                            }
+                          >
+                            {Math.round(s.weak_pct)}%
+                          </b>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <p className="text-[12px] text-gray-400 mt-3">
+              The % is the class average on that standard so far (from topic tests +
+              FAST) — lower means weaker, and weaker standards are emphasized first.
+            </p>
+          </div>
+        )}
+
+        {msg && (
+          <div className="bg-blue-50 border border-blue-100 text-blue-800 rounded-xl p-4 text-sm">
+            {msg}
+          </div>
+        )}
+
+        {/* Ready — open / download */}
+        {packet && (
+          <div className="bg-white rounded-2xl border border-gray-100 p-5">
+            <div className="text-sm font-semibold text-gray-700">
+              ✅ PM2 Review ready — {GRADE_LABEL(grade)} ·{" "}
+              {packet.standards_total ?? total} standard(s)
+              {packet.number_max ? (
+                <>
+                  {" "}
+                  · numbers <b>0–{packet.number_max}</b>
+                </>
+              ) : null}
+            </div>
+            <div className="mt-4 flex flex-wrap gap-3">
+              <button
+                onClick={() =>
+                  openDiPacketHtml(packetId).catch((e) => setErr((e as Error).message))
+                }
+                className="bg-avocado-dark text-white rounded-xl px-4 py-2 text-sm font-semibold"
+              >
+                👁 Open to print
+              </button>
+              <button
+                onClick={() =>
+                  downloadDiPacketPdf(packetId, `PM2-Review-${GRADE_LABEL(grade)}`).catch(
+                    (e) => setErr((e as Error).message)
+                  )
+                }
+                className="border border-gray-200 rounded-xl px-4 py-2 text-sm font-semibold text-gray-700"
+              >
+                ⬇ Download PDF
+              </button>
+              <button
+                onClick={generate}
+                disabled={busy}
+                className="border border-gray-200 rounded-xl px-4 py-2 text-sm text-gray-600 disabled:opacity-50"
+              >
+                ↻ Regenerate
+              </button>
+            </div>
+            {!packet.ai_generated && (
+              <p className="text-[12px] text-amber-700 mt-3">
+                Note: AI is off, so this packet is a shell. Turn on the AI settings to
+                write the full review.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}
+
+export default function Pm2ReviewPage() {
+  return (
+    <Suspense fallback={<div className="p-10 text-gray-500">Loading…</div>}>
+      <Pm2ReviewInner />
+    </Suspense>
+  );
+}

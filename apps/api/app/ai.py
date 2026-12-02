@@ -1892,6 +1892,137 @@ def generate_enrichment_packet(standards: list, grade: str,
         return base
 
 
+_REVIEW_SCHEMA = (
+    '[{"code":"MA.3.NSO.2.2","review_tip":"one short reminder of the method, in '
+    'kid words",'
+    '"worked":{"problem":"a fully worked example problem (real numbers), stated in '
+    'full","model":"optional model name from the allowed list","value":12,'
+    '"steps":["Step 1 — the first concrete move","Step 2","Step 3 — write the '
+    'answer"],"answer":"the worked answer"},'
+    '"practice":[{"text":"a practice problem the student solves, stated in full",'
+    '"choices":["A opt","B opt","C opt","D opt"],"answer":"the correct option "'
+    '(verbatim one of the choices) — TEACHER KEY only"}]}]')
+
+
+def _review_domain_blocks(client, domain: dict, grade: str,
+                          number_max: int | None, tier2: list | None) -> list:
+    """One bounded AI call: for every standard in ONE domain, a worked example +
+    a few practice problems that mirror how that standard is tested. Returns a
+    list of standard-block dicts (code, review_tip, worked, practice)."""
+    standards = domain.get("standards", [])[:10]
+    if not standards:
+        return []
+    std_ctx = _std_context(standards)
+    model_hint = "; ".join(
+        f"{s.get('code','')} -> "
+        f"{suggest_di_model(s.get('code',''), s.get('description',''), grade)}"
+        for s in standards)
+    young = (grade or "").upper() in ("PK", "K", "1")
+    range_rule = (
+        f"NUMBER RANGE — HARD LIMIT: every number in every problem, step, choice "
+        f"and answer must be between 0 and {number_max}. Never exceed {number_max}.\n"
+        if number_max else "")
+    k_rule = (
+        "KINDERGARTEN RULE: numbers 0-5 only (or the range above), count by ones, "
+        "use five_frame or counters, never tens/base-ten or above-grade content.\n"
+        if (grade or "").upper() == "K" else "")
+    prompt = (
+        f"You are an elementary math coach building a CUMULATIVE REVIEW packet for "
+        f"Grade {grade} students to get ready for their FAST PM2 progress-monitoring "
+        f"test. This section covers the DOMAIN: {domain.get('name','')}.\n\n"
+        f"These are the benchmarks from this domain that students have ALREADY been "
+        f"tested on this year (weakest first — spend the clearest examples on the "
+        f"ones they struggled with most):\n{std_ctx}\n\n"
+        f"TIER 2 academic words to weave in where natural: {', '.join(tier2 or [])}\n\n"
+        f"For EACH benchmark above, write ONE review block:\n"
+        f"- review_tip: one short, friendly reminder of the method (kid words).\n"
+        f"- worked: ONE fully worked example that SHOWS the student how to do it — "
+        f"the problem stated in full, a short numbered \"steps\" list that walks the "
+        f"method one move at a time, and the final \"answer\" written out. This is a "
+        f"STUDY example, so it DOES show the answer.\n"
+        f"- practice: {'2' if young else '3'} fresh problems the STUDENT solves "
+        f"(mirroring how this benchmark is tested — same kind of question and number "
+        f"range). If the test is multiple choice, give each a \"choices\" array of "
+        f"3-4 SHORT options with exactly one correct; put the correct option in "
+        f"\"answer\" as a TEACHER KEY only. The practice problems do NOT show the "
+        f"answer to the student.\n\n"
+        f"WRITE EVERY PROBLEM IN FULL: state all the numbers and the exact question "
+        f"in words — solvable from the text alone. Never truncate, never use '…', "
+        f"never refer to a picture that isn't written into the problem.\n"
+        f"ANSWER MUST BE A CHOICE: when a problem has 'choices', the 'answer' MUST be "
+        f"exactly one of them (verbatim); distractors are plausible near-miss values "
+        f"(common student errors).\n"
+        f"{range_rule}{k_rule}"
+        f"OPTIONAL VISUAL on the worked example only: you MAY add a \"model\" (and its "
+        f"numeric fields) to 'worked' to illustrate the method; the suggested model "
+        f"per benchmark is: {model_hint}. Allowed models and their fields — array "
+        f"(\"rows\",\"cols\"), equal_groups (\"a\",\"b\"), number_line "
+        f"(\"value\",\"max\"), five_frame/ten_frame/counters/base_ten/pairing "
+        f"(\"value\"), balance for true/false equations (\"left\",\"right\" strings), "
+        f"bar_model (a \"bar\" object). Practice problems carry NO model fields.\n\n"
+        f"Return ONLY a JSON array, one object per benchmark above, matching:\n"
+        f"{_REVIEW_SCHEMA}\n{_PLAIN}")
+    arr, _ = _llm_json(
+        client, prompt,
+        "You output ONLY a valid JSON array, no prose or fences. Finish every "
+        "object completely.", 16000)
+    if not arr:
+        return []
+    # Keep only blocks whose code is one we asked for; preserve weakest-first order.
+    want = {s.get("code", "") for s in standards}
+    desc = {s.get("code", ""): s.get("description", "") for s in standards}
+    by_code = {str(b.get("code", "")): b for b in arr if isinstance(b, dict)}
+    out = []
+    for s in standards:
+        code = s.get("code", "")
+        b = by_code.get(code)
+        if not b:
+            continue
+        b["code"] = code
+        b["description"] = desc.get(code, "")
+        out.append(b)
+    return out
+
+
+def generate_review_packet(domains: list, grade: str,
+                           number_max: int | None = None,
+                           tier2: list | None = None) -> dict:
+    """Generate ONE grade-wide CUMULATIVE REVIEW packet for FAST PM2 prep, covering
+    EVERY standard the grade has been tested on so far (topic tests + FAST),
+    grouped by domain and ordered weakest-first. For each standard: a worked study
+    example + a few practice problems that mirror how it is tested. Rendered by a
+    dedicated 'review' layout (not the tier/day DI machinery)."""
+    base = {"format": "review", "standard": "PM2 Cumulative Review",
+            "description": "PM2 Review — every standard tested so far",
+            "grade_level": grade, "topic_code": "PM2 Review",
+            "number_max": number_max, "domains": [], "ai_generated": False}
+    if not (settings.ai_provider == "anthropic" and settings.ai_api_key):
+        base["ai_status"] = ("AI is off — turn on AI_PROVIDER=anthropic, AI_API_KEY, "
+                             "AI_MODEL to write the review packet.")
+        return base
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=settings.ai_api_key, timeout=480.0,
+                                     max_retries=2)
+        out_domains = []
+        for dom in domains:
+            blocks = _review_domain_blocks(client, dom, grade, number_max, tier2)
+            if blocks:
+                out_domains.append({"name": dom.get("name", ""),
+                                    "strand": dom.get("strand", ""),
+                                    "standards": blocks})
+        base["domains"] = out_domains
+        if out_domains:
+            base["ai_generated"] = True
+            base["generated_by"] = settings.ai_model
+        else:
+            base["ai_status"] = "the model did not return usable review content"
+        return base
+    except Exception as e:
+        base["ai_status"] = f"{type(e).__name__}: {str(e)[:200]}"
+        return base
+
+
 def generate_target_the_misses(standard: dict, most_missed: list, grade: str,
                                model: str) -> list:
     """Layer 2 of DI: cluster the class's most-missed questions ON THIS BENCHMARK

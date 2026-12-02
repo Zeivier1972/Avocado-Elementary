@@ -23,6 +23,7 @@ from app.ai import (
     generate_enrichment_packet,
     generate_planning_guide,
     generate_plc_agenda,
+    generate_review_packet,
     generate_target_the_misses,
     simplify_guide_text,
 )
@@ -54,6 +55,7 @@ from app.models import (
     Student,
     active_students,
     StudentAssessment,
+    StudentBenchmarkResult,
     TopicResult,
     User,
 )
@@ -2481,6 +2483,172 @@ def _run_enrichment_packet_job(packet_id: str, grade: str, form_id: str,
         db.close()
 
 
+_MATH_DOMAINS = {
+    "NSO": "Number Sense & Operations",
+    "FR": "Fractions",
+    "AR": "Algebraic Reasoning",
+    "M": "Measurement",
+    "GR": "Geometric Reasoning",
+    "DP": "Data Analysis & Probability",
+}
+_DOMAIN_ORDER = ["NSO", "FR", "AR", "M", "GR", "DP"]
+
+
+def _strand_of(code: str) -> str:
+    """The domain/strand token of a B.E.S.T. math code (MA.<grade>.<STRAND>.…)."""
+    parts = (code or "").split(".")
+    return parts[2] if len(parts) >= 3 else ""
+
+
+def _review_scope(db, tenant_id: str, grade: str) -> list:
+    """Every standard this GRADE has been assessed on so far — the union of the
+    topic-test blueprints and the FAST benchmark item export — grouped by domain
+    and ordered weakest-first (by class proficiency), so a cumulative PM2 review
+    covers all of it, emphasizing where students struggled. Each standard carries
+    its resolved benchmark context and a weak_pct (None when no scores yet)."""
+    grade = (grade or "").strip()
+    tok = f"MA.{grade.upper()}."
+    codes: set = set()
+
+    # 1) Topic-test standards for this grade (blueprint + items).
+    forms = db.query(AssessmentForm).filter(
+        AssessmentForm.tenant_id == tenant_id,
+        AssessmentForm.grade == grade).all()
+    form_ids = [f.id for f in forms]
+    for f in forms:
+        for c in (f.standards or []):
+            if c:
+                codes.add(c)
+    if form_ids:
+        for (c,) in (db.query(AssessmentItem.standard)
+                     .filter(AssessmentItem.form_id.in_(form_ids))
+                     .distinct().all()):
+            if c:
+                codes.add(c)
+
+    # 2) FAST benchmark codes for this grade (grade token keeps it grade-scoped),
+    #    with proficiency = points earned / possible across the grade's students.
+    fast_pct: dict = {}
+    fast_agg: dict = {}
+    for r in (db.query(StudentBenchmarkResult)
+              .filter(StudentBenchmarkResult.tenant_id == tenant_id,
+                      StudentBenchmarkResult.subject == "MATH",
+                      StudentBenchmarkResult.benchmark_code.like(f"{tok}%"))
+              .all()):
+        codes.add(r.benchmark_code)
+        e = fast_agg.setdefault(r.benchmark_code, [0.0, 0.0])
+        e[0] += r.points_earned or 0.0
+        e[1] += r.points_possible or 0.0
+    for code, (earned, possible) in fast_agg.items():
+        if possible:
+            fast_pct[code] = 100.0 * earned / possible
+
+    # 3) Topic-test proficiency per standard (aggregate across the grade's forms).
+    topic_pct: dict = {}
+    if form_ids:
+        agg: dict = {}
+        for r in db.query(TopicResult).filter(
+                TopicResult.form_id.in_(form_ids)).all():
+            for std, v in (r.by_standard or {}).items():
+                e = agg.setdefault(std, [0.0, 0.0])
+                e[0] += v.get("earned", 0.0)
+                e[1] += v.get("possible", 0.0)
+        for std, (earned, possible) in agg.items():
+            if possible:
+                topic_pct[std] = 100.0 * earned / possible
+
+    def weak(code):
+        vals = [x for x in (topic_pct.get(code), fast_pct.get(code))
+                if x is not None]
+        return sum(vals) / len(vals) if vals else None
+
+    resolved = {s["code"]: s for s in _resolve_standards(db, sorted(codes))}
+    by_strand: dict = {}
+    for code in codes:
+        by_strand.setdefault(_strand_of(code), []).append(code)
+
+    domains = []
+    strands = _DOMAIN_ORDER + [s for s in by_strand if s not in _DOMAIN_ORDER]
+    seen = set()
+    for strand in strands:
+        if strand in seen or strand not in by_strand:
+            continue
+        seen.add(strand)
+        cs = by_strand[strand]
+        cs.sort(key=lambda c: (weak(c) is None,
+                               weak(c) if weak(c) is not None else 999.0, c))
+        std_dicts = []
+        for c in cs:
+            w = weak(c)
+            std_dicts.append({**resolved.get(c, {"code": c, "description": ""}),
+                              "weak_pct": (round(w, 1) if w is not None else None)})
+        dom_weak = [weak(c) for c in cs if weak(c) is not None]
+        domains.append({
+            "strand": strand, "name": _MATH_DOMAINS.get(strand, strand or "Other"),
+            "standards": std_dicts,
+            "_avg": (sum(dom_weak) / len(dom_weak)) if dom_weak else None})
+    domains.sort(key=lambda d: (d["_avg"] is None,
+                                d["_avg"] if d["_avg"] is not None else 999.0))
+    return domains
+
+
+def _run_review_packet_job(packet_id: str, grade: str,
+                           number_max_override: int | None = None):
+    """Background generation of the cumulative PM2 review packet for a grade:
+    gather every tested standard (topic tests + FAST), then write a worked example
+    + practice per standard, grouped by domain. Runs in its own DB session."""
+    from app.db.session import SessionLocal
+    from app.tier2_vocab import tier2_for_standards
+
+    db = SessionLocal()
+    try:
+        rec = db.get(DiPacket, packet_id)
+        if not rec:
+            return
+        domains = _review_scope(db, rec.tenant_id, grade)
+        # Flatten resolved standards for Tier-2 vocabulary.
+        all_std = [s for d in domains for s in d.get("standards", [])]
+        tier2 = [e["word"] for e in tier2_for_standards(all_std)] if all_std else []
+        number_max = _effective_number_max(None, number_max_override, grade)
+        packet = generate_review_packet(domains, grade, number_max=number_max,
+                                        tier2=tier2)
+        # Keep every multiple-choice answer inside its choices (study worked
+        # examples + practice), reusing the DI answer-reconciler per item.
+        for d in packet.get("domains", []):
+            for i, s in enumerate(d.get("standards", [])):
+                w = s.get("worked")
+                if isinstance(w, dict) and w.get("choices"):
+                    _ensure_answer_in_choices(w, f"rw{i}")
+                for j, p in enumerate(s.get("practice", []) or []):
+                    if isinstance(p, dict) and p.get("choices"):
+                        _ensure_answer_in_choices(p, f"rp{i}-{j}")
+        packet["number_max"] = number_max
+        std_total = sum(len(d.get("standards", [])) for d in packet.get("domains", []))
+        packet["standards_total"] = std_total
+
+        rec.content = packet
+        rec.ai_generated = bool(packet.get("ai_generated"))
+        if not packet.get("domains"):
+            rec.status = "error"
+            rec.error = (packet.get("ai_status")
+                         or "No tested standards were found for this grade yet.")
+        else:
+            rec.status = "ready"
+            rec.error = ""
+        db.add(rec)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        rec = db.get(DiPacket, packet_id)
+        if rec:
+            rec.status = "error"
+            rec.error = f"{type(e).__name__}: {str(e)[:300]}"
+            db.add(rec)
+            db.commit()
+    finally:
+        db.close()
+
+
 class _DiPacketReq(BaseModel):
     grade: str
     standard: str = ""
@@ -2533,6 +2701,53 @@ def create_di_packets(
                             req.form_id, req.teacher, req.asd, req.number_max)
     audit(db, actor=user, action="generate", entity_type="di_packet",
           entity_id=rec.id, purpose="di_packets")
+    return {"packet_id": rec.id, "status": "generating"}
+
+
+class _ReviewReq(BaseModel):
+    grade: str
+    number_max: int | None = None  # cap the biggest number used (overrides default)
+
+
+@router.get("/review-scope")
+def review_scope(
+    grade: str = Query(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Preview the standards a PM2 review for this grade would cover — the union of
+    every topic test + FAST benchmark assessed so far, grouped by domain and
+    ordered weakest-first — so the teacher sees the scope before generating."""
+    domains = _review_scope(db, user.tenant_id, grade)
+    total = sum(len(d["standards"]) for d in domains)
+    out = [{"name": d["name"], "strand": d["strand"],
+            "standards": [{"code": s["code"], "description": s.get("description", ""),
+                           "weak_pct": s.get("weak_pct")} for s in d["standards"]]}
+           for d in domains]
+    return {"grade": grade, "domains": out, "standards_total": total}
+
+
+@router.post("/review-packets")
+def create_review_packet(
+    req: _ReviewReq,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Start background generation of the cumulative PM2 review packet for a grade
+    (every standard tested so far). Returns a packet_id to poll — reuses the DI
+    packet poll/HTML/PDF endpoints."""
+    rec = DiPacket(
+        tenant_id=user.tenant_id, grade_level=req.grade,
+        standard="PM2 Cumulative Review", form_id="", teacher="",
+        created_by=user.id, status="generating",
+        title=f"PM2 Review — Grade {req.grade} · all standards tested",
+        content={"format": "review", "grade_level": req.grade, "domains": []})
+    db.add(rec)
+    db.commit()
+    background.add_task(_run_review_packet_job, rec.id, req.grade, req.number_max)
+    audit(db, actor=user, action="generate", entity_type="di_packet",
+          entity_id=rec.id, purpose="review_packet")
     return {"packet_id": rec.id, "status": "generating"}
 
 

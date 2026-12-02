@@ -250,6 +250,14 @@ export const api = {
   getDiPackets: (id: string) => req(`/coach/di-packets/${id}`),
   diGrouping: (form_id: string) =>
     req(`/coach/di-grouping?form_id=${encodeURIComponent(form_id)}`),
+  reviewScope: (grade: string) =>
+    req(`/coach/review-scope?grade=${encodeURIComponent(grade)}`),
+  createReviewPacket: (grade: string, number_max: number | null = null) =>
+    req(`/coach/review-packets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ grade, number_max }),
+    }),
   generateGuideCombined: (
     grade_level: string,
     topic_code: string,

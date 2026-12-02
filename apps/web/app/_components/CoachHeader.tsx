@@ -15,6 +15,7 @@ const NAV: Group[] = [
     label: "📊 Data & DI",
     children: [
       { href: "/assessments", label: "📝 Assessments" },
+      { href: "/pm2-review", label: "📘 PM2 Review" },
       { href: "/analysis", label: "📈 Analysis" },
       { href: "/reports", label: "📊 Reports" },
       { href: "/goal", label: "🎯 Goal" },

@@ -265,6 +265,29 @@ export default function AssessmentsPage() {
         {/* Per-grade: standards coverage + the topic tests */}
         {shownGrades.map((g) => (
           <div key={g} className="space-y-3">
+            {/* PM2 cumulative review — one packet covering every standard tested
+                so far (topic tests + FAST), to prep students for FAST PM2. */}
+            <a
+              href={`/pm2-review?grade=${encodeURIComponent(g)}`}
+              className="block bg-gradient-to-r from-avocado/10 to-blue-50 border border-avocado/30 rounded-2xl p-5 hover:shadow-sm transition"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-bold text-gray-800">
+                    📘 PM2 Review Packet — {GRADE_LABEL(g)}
+                  </div>
+                  <div className="text-sm text-gray-500 mt-0.5">
+                    One cumulative review covering <b>every standard tested so far</b>{" "}
+                    (topic tests + FAST), weakest first — to get students ready for
+                    FAST PM2.
+                  </div>
+                </div>
+                <span className="text-sm font-semibold text-avocado-dark shrink-0">
+                  Build review →
+                </span>
+              </div>
+            </a>
+
             {coverage[g]?.length > 0 && (
               <div className="bg-white rounded-2xl border border-gray-100 p-5">
                 <div className="font-semibold text-gray-800 mb-2">
