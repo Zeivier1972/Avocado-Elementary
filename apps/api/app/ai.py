@@ -1477,6 +1477,15 @@ def suggest_di_model(code: str, description: str, grade: str = "") -> str:
         # K Topic assessments are count-to-5: a set of counters in a FIVE-frame,
         # or countable objects. Match the test — never tens/base-ten.
         return "five_frame"
+    # Equal-sign reasoning — true/false equations (MA.1/2.AR.2.1-2.2, MA.3.AR.2.2)
+    # AND find-the-unknown in an equation with the unknown in any position,
+    # including two-sided equations (MA.1.AR.2.3, MA.2.AR.2.2, MA.3.AR.2.3). These
+    # are best shown with the balance T-chart so kids evaluate EACH side of the = .
+    if ("true or false" in d or "true and false" in d or "true/false" in d
+            or "whether equations" in d or "whether an equation" in d
+            or ("equation" in d and "true" in d)
+            or ("unknown" in d and "equation" in d)):
+        return "balance"
     if "NSO.1" in c or "place value" in d or "hundreds" in d or "tens and ones" in d:
         return "base_ten"
     if "even" in d or "odd" in d:
@@ -1643,6 +1652,14 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
             f"  - ten_frame: counts/sums within 20 — \"value\" (0-20)\n"
             f"  - base_ten: place value, tens & ones — \"value\"\n"
             f"  - pairing: even/odd as pairs — \"value\" (0-30)\n"
+            f"  - balance: a T-chart for EQUAL-SIGN items — draws each side of the = "
+            f"in its own column so students evaluate both sides and compare. Put "
+            f"\"left\" and \"right\" strings on the problem holding each side exactly. "
+            f"Use it for true/false equations (e.g. \"left\":\"35 - 18\", "
+            f"\"right\":\"47 - 24\") AND for find-the-unknown equations in ANY "
+            f"position, including two-sided ones — write the unknown as a box, e.g. "
+            f"\"left\":\"[] + 8\",\"right\":\"68 - 37\" or \"left\":\"54 - 16\","
+            f"\"right\":\"49 - []\".\n"
             f"  - bar_model: choose the RIGHT bar per problem and put it on the "
             f"problem as a \"bar\" object — DO NOT force a two-part bar onto a "
             f"problem that isn't a simple part-part-whole:\n"
@@ -1666,6 +1683,16 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
                "FROM the bar, so the key can never disagree with the picture. Keep the "
                "same KIND of representation sensible for each problem.\n"
                if model == "bar_model" else "")
+            + ("EQUAL-SIGN / T-CHART PACKET: every problem in EVERY section — "
+               "watch_it, try_it, EACH on_your_own, and the exit_ticket — MUST carry "
+               "\"left\" and \"right\" strings (each side of the = for that problem) "
+               "so the T-chart is drawn on every item. For true/false items keep the "
+               "'choices' as 'TRUE because both sides are the same value' / 'FALSE "
+               "because the sides are not the same value' and key the correct letter "
+               "in 'answer'. For find-the-unknown items write the unknown as a box [] "
+               "in the correct side, make the 'choices' NUMBERS, and key the number "
+               "that makes both sides equal. Vary where the box is, like the test.\n"
+               if model == "balance" else "")
             + ("KINDERGARTEN RULE — ABSOLUTE: stay inside the NUMBER RANGE above "
                + (f"(0-{number_max}) " if number_max else "(the numbers this test "
                   "used — for Topic 1 that is 0-5) ")
