@@ -23,6 +23,7 @@ from app.ai import (
     generate_enrichment_packet,
     generate_planning_guide,
     generate_plc_agenda,
+    generate_review_packet,
     generate_target_the_misses,
     simplify_guide_text,
 )
@@ -54,6 +55,7 @@ from app.models import (
     Student,
     active_students,
     StudentAssessment,
+    StudentBenchmarkResult,
     TopicResult,
     User,
 )
@@ -1970,6 +1972,44 @@ def _di_target(by_standard: list) -> dict:
             "needs_di": needs, "note": note}
 
 
+def _teacher_name_key(name: str) -> tuple:
+    """Order-independent key for a TEACHER name ('Chatterton Claudia' ==
+    'Claudia, Chatterton'), so results names match the master-schedule names.
+    Unlike the roster _name_key, this keeps section codes (e.g. 'A13') and
+    initials intact — teacher labels are matched to the schedule as-is, not
+    normalized like student names."""
+    import re as _re
+    return tuple(sorted(t for t in _re.split(r"[\s,]+", (name or "").lower()) if t))
+
+
+def _wrong_grade_teachers(db, f: AssessmentForm) -> set:
+    """Teacher names in THIS form's results that the Master Schedule places in a
+    DIFFERENT grade than the form (e.g. Kindergarten teachers on a Grade-1 test).
+    Teachers the schedule doesn't know are never excluded, so it only removes a
+    teacher we can positively show belongs to another grade. Empty when there's
+    no schedule to check against."""
+    fg = (f.grade or "").strip().upper()
+    if not fg:
+        return set()
+    sched: dict = {}
+    for name, g in db.query(ScheduleBlock.teacher_name, ScheduleBlock.grade).filter(
+            ScheduleBlock.tenant_id == f.tenant_id).all():
+        k = _teacher_name_key(name)
+        if k:
+            sched.setdefault(k, set()).add((g or "").strip().upper())
+    if not sched:
+        return set()
+    bad = set()
+    for (name,) in db.query(TopicResult.teacher_name).filter(
+            TopicResult.form_id == f.id).distinct().all():
+        if not name:
+            continue
+        grades = sched.get(_teacher_name_key(name))
+        if grades and fg not in grades:   # known to the schedule, but not this grade
+            bad.add(name)
+    return bad
+
+
 def _di_grouping(db, f: AssessmentForm) -> list:
     """Recommend which classes can SHARE one DI packet vs. need their own, by
     comparing what each class actually missed. Classes with the same weakest
@@ -1977,8 +2017,11 @@ def _di_grouping(db, f: AssessmentForm) -> list:
     generates one packet for the group instead of three identical ones.
     Deterministic (no AI / no tokens)."""
     a = _results_analysis(db, f)
+    bad = _wrong_grade_teachers(db, f)   # drop other-grade (e.g. Kinder) classes
     reteach, enrichment, unmatched = [], [], []
     for c in a.get("classes", []):
+        if c.get("teacher") in bad:
+            continue
         prof = {"teacher": c["teacher"],
                 # Use the EVIDENCE-BACKED target (weakest standard with >=2
                 # questions), not a 1-question artifact.
@@ -2047,6 +2090,10 @@ def _class_missed_on_standard(db, f: AssessmentForm, standard: str,
     tl = _teachers_list(teacher)
     if tl:
         q = q.filter(TopicResult.teacher_name.in_(tl))
+    else:
+        bad = _wrong_grade_teachers(db, f)
+        if bad:
+            q = q.filter(~TopicResult.teacher_name.in_(bad))
     rows = q.all()
     items = {it.position: it for it in db.query(AssessmentItem).filter(
         AssessmentItem.form_id == f.id).all()}
@@ -2075,6 +2122,10 @@ def _class_top_missed(db, f: AssessmentForm, teacher: str = "", limit: int = 8) 
     tl = _teachers_list(teacher)
     if tl:
         q = q.filter(TopicResult.teacher_name.in_(tl))
+    else:
+        bad = _wrong_grade_teachers(db, f)
+        if bad:
+            q = q.filter(~TopicResult.teacher_name.in_(bad))
     rows = q.all()
     items = {it.position: it for it in db.query(AssessmentItem).filter(
         AssessmentItem.form_id == f.id).all()}
@@ -2106,6 +2157,10 @@ def _di_students_by_tier(db, f: AssessmentForm, standard: str,
     tl = _teachers_list(teacher)
     if tl:
         q = q.filter(TopicResult.teacher_name.in_(tl))
+    else:
+        bad = _wrong_grade_teachers(db, f)   # keep other-grade classes out of the packet
+        if bad:
+            q = q.filter(~TopicResult.teacher_name.in_(bad))
     for r in q.all():
         by = (r.by_standard or {}).get(standard)
         if by and by.get("possible"):
@@ -2431,6 +2486,172 @@ def _run_enrichment_packet_job(packet_id: str, grade: str, form_id: str,
         db.close()
 
 
+_MATH_DOMAINS = {
+    "NSO": "Number Sense & Operations",
+    "FR": "Fractions",
+    "AR": "Algebraic Reasoning",
+    "M": "Measurement",
+    "GR": "Geometric Reasoning",
+    "DP": "Data Analysis & Probability",
+}
+_DOMAIN_ORDER = ["NSO", "FR", "AR", "M", "GR", "DP"]
+
+
+def _strand_of(code: str) -> str:
+    """The domain/strand token of a B.E.S.T. math code (MA.<grade>.<STRAND>.…)."""
+    parts = (code or "").split(".")
+    return parts[2] if len(parts) >= 3 else ""
+
+
+def _review_scope(db, tenant_id: str, grade: str) -> list:
+    """Every standard this GRADE has been assessed on so far — the union of the
+    topic-test blueprints and the FAST benchmark item export — grouped by domain
+    and ordered weakest-first (by class proficiency), so a cumulative PM2 review
+    covers all of it, emphasizing where students struggled. Each standard carries
+    its resolved benchmark context and a weak_pct (None when no scores yet)."""
+    grade = (grade or "").strip()
+    tok = f"MA.{grade.upper()}."
+    codes: set = set()
+
+    # 1) Topic-test standards for this grade (blueprint + items).
+    forms = db.query(AssessmentForm).filter(
+        AssessmentForm.tenant_id == tenant_id,
+        AssessmentForm.grade == grade).all()
+    form_ids = [f.id for f in forms]
+    for f in forms:
+        for c in (f.standards or []):
+            if c:
+                codes.add(c)
+    if form_ids:
+        for (c,) in (db.query(AssessmentItem.standard)
+                     .filter(AssessmentItem.form_id.in_(form_ids))
+                     .distinct().all()):
+            if c:
+                codes.add(c)
+
+    # 2) FAST benchmark codes for this grade (grade token keeps it grade-scoped),
+    #    with proficiency = points earned / possible across the grade's students.
+    fast_pct: dict = {}
+    fast_agg: dict = {}
+    for r in (db.query(StudentBenchmarkResult)
+              .filter(StudentBenchmarkResult.tenant_id == tenant_id,
+                      StudentBenchmarkResult.subject == "MATH",
+                      StudentBenchmarkResult.benchmark_code.like(f"{tok}%"))
+              .all()):
+        codes.add(r.benchmark_code)
+        e = fast_agg.setdefault(r.benchmark_code, [0.0, 0.0])
+        e[0] += r.points_earned or 0.0
+        e[1] += r.points_possible or 0.0
+    for code, (earned, possible) in fast_agg.items():
+        if possible:
+            fast_pct[code] = 100.0 * earned / possible
+
+    # 3) Topic-test proficiency per standard (aggregate across the grade's forms).
+    topic_pct: dict = {}
+    if form_ids:
+        agg: dict = {}
+        for r in db.query(TopicResult).filter(
+                TopicResult.form_id.in_(form_ids)).all():
+            for std, v in (r.by_standard or {}).items():
+                e = agg.setdefault(std, [0.0, 0.0])
+                e[0] += v.get("earned", 0.0)
+                e[1] += v.get("possible", 0.0)
+        for std, (earned, possible) in agg.items():
+            if possible:
+                topic_pct[std] = 100.0 * earned / possible
+
+    def weak(code):
+        vals = [x for x in (topic_pct.get(code), fast_pct.get(code))
+                if x is not None]
+        return sum(vals) / len(vals) if vals else None
+
+    resolved = {s["code"]: s for s in _resolve_standards(db, sorted(codes))}
+    by_strand: dict = {}
+    for code in codes:
+        by_strand.setdefault(_strand_of(code), []).append(code)
+
+    domains = []
+    strands = _DOMAIN_ORDER + [s for s in by_strand if s not in _DOMAIN_ORDER]
+    seen = set()
+    for strand in strands:
+        if strand in seen or strand not in by_strand:
+            continue
+        seen.add(strand)
+        cs = by_strand[strand]
+        cs.sort(key=lambda c: (weak(c) is None,
+                               weak(c) if weak(c) is not None else 999.0, c))
+        std_dicts = []
+        for c in cs:
+            w = weak(c)
+            std_dicts.append({**resolved.get(c, {"code": c, "description": ""}),
+                              "weak_pct": (round(w, 1) if w is not None else None)})
+        dom_weak = [weak(c) for c in cs if weak(c) is not None]
+        domains.append({
+            "strand": strand, "name": _MATH_DOMAINS.get(strand, strand or "Other"),
+            "standards": std_dicts,
+            "_avg": (sum(dom_weak) / len(dom_weak)) if dom_weak else None})
+    domains.sort(key=lambda d: (d["_avg"] is None,
+                                d["_avg"] if d["_avg"] is not None else 999.0))
+    return domains
+
+
+def _run_review_packet_job(packet_id: str, grade: str,
+                           number_max_override: int | None = None):
+    """Background generation of the cumulative PM2 review packet for a grade:
+    gather every tested standard (topic tests + FAST), then write a worked example
+    + practice per standard, grouped by domain. Runs in its own DB session."""
+    from app.db.session import SessionLocal
+    from app.tier2_vocab import tier2_for_standards
+
+    db = SessionLocal()
+    try:
+        rec = db.get(DiPacket, packet_id)
+        if not rec:
+            return
+        domains = _review_scope(db, rec.tenant_id, grade)
+        # Flatten resolved standards for Tier-2 vocabulary.
+        all_std = [s for d in domains for s in d.get("standards", [])]
+        tier2 = [e["word"] for e in tier2_for_standards(all_std)] if all_std else []
+        number_max = _effective_number_max(None, number_max_override, grade)
+        packet = generate_review_packet(domains, grade, number_max=number_max,
+                                        tier2=tier2)
+        # Keep every multiple-choice answer inside its choices (study worked
+        # examples + practice), reusing the DI answer-reconciler per item.
+        for d in packet.get("domains", []):
+            for i, s in enumerate(d.get("standards", [])):
+                w = s.get("worked")
+                if isinstance(w, dict) and w.get("choices"):
+                    _ensure_answer_in_choices(w, f"rw{i}")
+                for j, p in enumerate(s.get("practice", []) or []):
+                    if isinstance(p, dict) and p.get("choices"):
+                        _ensure_answer_in_choices(p, f"rp{i}-{j}")
+        packet["number_max"] = number_max
+        std_total = sum(len(d.get("standards", [])) for d in packet.get("domains", []))
+        packet["standards_total"] = std_total
+
+        rec.content = packet
+        rec.ai_generated = bool(packet.get("ai_generated"))
+        if not packet.get("domains"):
+            rec.status = "error"
+            rec.error = (packet.get("ai_status")
+                         or "No tested standards were found for this grade yet.")
+        else:
+            rec.status = "ready"
+            rec.error = ""
+        db.add(rec)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        rec = db.get(DiPacket, packet_id)
+        if rec:
+            rec.status = "error"
+            rec.error = f"{type(e).__name__}: {str(e)[:300]}"
+            db.add(rec)
+            db.commit()
+    finally:
+        db.close()
+
+
 class _DiPacketReq(BaseModel):
     grade: str
     standard: str = ""
@@ -2483,6 +2704,53 @@ def create_di_packets(
                             req.form_id, req.teacher, req.asd, req.number_max)
     audit(db, actor=user, action="generate", entity_type="di_packet",
           entity_id=rec.id, purpose="di_packets")
+    return {"packet_id": rec.id, "status": "generating"}
+
+
+class _ReviewReq(BaseModel):
+    grade: str
+    number_max: int | None = None  # cap the biggest number used (overrides default)
+
+
+@router.get("/review-scope")
+def review_scope(
+    grade: str = Query(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Preview the standards a PM2 review for this grade would cover — the union of
+    every topic test + FAST benchmark assessed so far, grouped by domain and
+    ordered weakest-first — so the teacher sees the scope before generating."""
+    domains = _review_scope(db, user.tenant_id, grade)
+    total = sum(len(d["standards"]) for d in domains)
+    out = [{"name": d["name"], "strand": d["strand"],
+            "standards": [{"code": s["code"], "description": s.get("description", ""),
+                           "weak_pct": s.get("weak_pct")} for s in d["standards"]]}
+           for d in domains]
+    return {"grade": grade, "domains": out, "standards_total": total}
+
+
+@router.post("/review-packets")
+def create_review_packet(
+    req: _ReviewReq,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Start background generation of the cumulative PM2 review packet for a grade
+    (every standard tested so far). Returns a packet_id to poll — reuses the DI
+    packet poll/HTML/PDF endpoints."""
+    rec = DiPacket(
+        tenant_id=user.tenant_id, grade_level=req.grade,
+        standard="PM2 Cumulative Review", form_id="", teacher="",
+        created_by=user.id, status="generating",
+        title=f"PM2 Review — Grade {req.grade} · all standards tested",
+        content={"format": "review", "grade_level": req.grade, "domains": []})
+    db.add(rec)
+    db.commit()
+    background.add_task(_run_review_packet_job, rec.id, req.grade, req.number_max)
+    audit(db, actor=user, action="generate", entity_type="di_packet",
+          entity_id=rec.id, purpose="review_packet")
     return {"packet_id": rec.id, "status": "generating"}
 
 
@@ -2929,12 +3197,17 @@ def delete_assessment(
     if not f or f.tenant_id != user.tenant_id:
         raise HTTPException(404, "Assessment not found")
     db.query(AssessmentItem).filter(AssessmentItem.form_id == f.id).delete()
+    # Also remove this test's stored RESULTS — otherwise they are orphaned (they
+    # point at a form that no longer exists) and a wrong-grade upload can't be
+    # cleaned by deleting the test.
+    results_removed = db.query(TopicResult).filter(
+        TopicResult.form_id == f.id).delete()
     name = f.test_name
     db.delete(f)
     db.commit()
     audit(db, actor=user, action="delete", entity_type="assessment_form",
           entity_id=form_id, purpose="assessment_management")
-    return {"deleted": True, "test_name": name}
+    return {"deleted": True, "test_name": name, "results_removed": results_removed}
 
 
 # --- Topic-test RESULTS: score, color-code, most-missed, per class/student ----
@@ -2979,8 +3252,9 @@ async def import_results(
                  "grade Excel with a Student column and one column per question "
                  "(Q1, Q2 …).")
     # If the export carries no teacher/class column, recover each student's
-    # teacher from the roster so per-class results and DI packets still work.
-    _fill_teacher_from_roster(db, user.tenant_id, res["rows"])
+    # teacher from the roster — scoped to THIS test's grade, so a duplicate
+    # student id can't pull in another grade's teacher (the Kinder-on-Grade-1 bug).
+    _fill_teacher_from_roster(db, user.tenant_id, res["rows"], grade=f.grade)
     # Wrong-grade guard: Kindergarten results uploaded to a Grade 1 test get
     # scored against the wrong answer key and land in the wrong grade's DI
     # groups. If most students the roster recognises are in another grade,
@@ -3170,23 +3444,54 @@ def _name_key(name: str) -> str:
     return " ".join(sorted(toks))
 
 
-def _fill_teacher_from_roster(db, tenant_id, rows) -> int:
+def _grade_key(g: str) -> str:
+    """Normalize a grade so 'K'/'KG'/'Kinder' == 'K' and '01'/'Grade 1' == '1'."""
+    import re as _re
+    s = _re.sub(r"[^0-9K]", "", str(g or "").upper())
+    if s.startswith("K"):
+        return "K"
+    return s.lstrip("0") or s
+
+
+def _fill_teacher_from_roster(db, tenant_id, rows, grade: str = "") -> int:
     """When the results file has no teacher/class column, look each student up in
     the roster (by district id, then by name) and fill their teacher, so the
     per-class breakdown and DI packets still work. Mutates rows; returns how many
-    teachers were filled."""
+    teachers were filled.
+
+    When `grade` is given it is GRADE-SCOPED: a student is matched only if their
+    grade matches the form's, and on a duplicate district id across grades the
+    form-grade student wins. A match in another grade is NOT used (the row stays
+    unmatched) so a Kinder student can never stamp a Grade-1 result with a
+    Kindergarten teacher. Falls back to grade-agnostic when no student is in the
+    form's grade, so a grade-label mismatch can't blank the whole upload."""
     if not rows or all((r.get("teacher_name") or "").strip() for r in rows):
         return 0
     students = active_students(
         db.query(Student).filter(Student.tenant_id == tenant_id)).all()
-    by_did = {_id_key(s.district_student_id): s
-              for s in students if s.district_student_id}
-    by_name = {}
+    fg = _grade_key(grade)
+    scoped = fg and any(_grade_key(s.grade_level) == fg for s in students)
+
+    def _better(a, b):   # prefer a form-grade student when ids/names collide
+        if not scoped:
+            return False
+        return (_grade_key(a.grade_level) == fg) and (_grade_key(b.grade_level) != fg)
+
+    by_did: dict = {}
+    for s in students:
+        if s.district_student_id:
+            k = _id_key(s.district_student_id)
+            if k not in by_did or _better(s, by_did[k]):
+                by_did[k] = s
+    by_name: dict = {}
+    def _add_name(key, s):
+        if key and (key not in by_name or _better(s, by_name[key])):
+            by_name[key] = s
     for s in students:
         full = f"{s.first_name} {s.last_name}"
-        by_name[full.strip().lower()] = s
-        by_name.setdefault(f"{s.last_name} {s.first_name}".strip().lower(), s)
-        by_name.setdefault(_name_key(full), s)  # order/punctuation-insensitive
+        _add_name(full.strip().lower(), s)
+        _add_name(f"{s.last_name} {s.first_name}".strip().lower(), s)
+        _add_name(_name_key(full), s)   # order/punctuation-insensitive
     tmap = _student_teacher_map(db, tenant_id)
     filled = 0
     for r in rows:
@@ -3197,6 +3502,10 @@ def _fill_teacher_from_roster(db, tenant_id, rows) -> int:
             raw = r.get("student_name") or ""
             nm = " ".join(raw.replace(",", " ").split()).lower()
             stu = by_name.get(nm) or by_name.get(_name_key(raw))
+        # Never label a result with a different grade's teacher — leave it
+        # unmatched instead (shows as 'fix roster', not a Kinder class).
+        if stu and scoped and _grade_key(stu.grade_level) != fg:
+            continue
         if stu and tmap.get(stu.id):
             r["teacher_name"] = tmap[stu.id]
             filled += 1
@@ -3251,6 +3560,12 @@ def _results_analysis(db, f: AssessmentForm) -> dict:
     """Class averages, per-standard mastery, and most-missed questions — grade
     wide and by class — all color-coded, from stored TopicResult rows."""
     rows = db.query(TopicResult).filter(TopicResult.form_id == f.id).all()
+    # Drop rows for teachers the Master Schedule places in another grade (e.g. a
+    # Kindergarten teacher whose class got attached to a Grade-1 test), so this
+    # grade's analysis — averages, classes, most-missed — is not polluted.
+    bad = _wrong_grade_teachers(db, f)
+    if bad:
+        rows = [r for r in rows if r.teacher_name not in bad]
     if not rows:
         return {"students": 0, "classes": [], "by_standard": [],
                 "most_missed": [], "students_list": []}

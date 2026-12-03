@@ -1467,16 +1467,36 @@ _DI_MODELS = ("ten_frame", "pairing", "base_ten", "array", "number_line",
               "equal_teams", "bar_model", "none")
 
 
+def _ms_guide() -> str:
+    from app.models_svg import MODEL_GUIDE
+    return MODEL_GUIDE
+
+
 def suggest_di_model(code: str, description: str, grade: str = "") -> str:
     """A sensible default visual model for a benchmark, from its strand + words.
     Grade-aware: Kindergarten counts by ONES to 5, so it uses five-frames /
     countable objects — never ten-frames or base-ten (no grouping by ten yet)."""
     c = (code or "").upper()
     d = (description or "").lower()
-    if (grade or "").upper() == "K":
+    if (grade or "").upper() == "K" or ".K." in c:
+        if ".GR." in c:
+            return "shape"
         # K Topic assessments are count-to-5: a set of counters in a FIVE-frame,
         # or countable objects. Match the test — never tens/base-ten.
         return "five_frame"
+    # Standards whose picture IS the skill — the model teachers use to teach it.
+    picture = _picture_model(c, d)
+    if picture:
+        return picture
+    # Equal-sign reasoning — true/false equations (MA.1/2.AR.2.1-2.2, MA.3.AR.2.2)
+    # AND find-the-unknown in an equation with the unknown in any position,
+    # including two-sided equations (MA.1.AR.2.3, MA.2.AR.2.2, MA.3.AR.2.3). These
+    # are best shown with the balance T-chart so kids evaluate EACH side of the = .
+    if ("true or false" in d or "true and false" in d or "true/false" in d
+            or "whether equations" in d or "whether an equation" in d
+            or ("equation" in d and "true" in d)
+            or ("unknown" in d and "equation" in d)):
+        return "balance"
     if "NSO.1" in c or "place value" in d or "hundreds" in d or "tens and ones" in d:
         return "base_ten"
     if "even" in d or "odd" in d:
@@ -1494,6 +1514,61 @@ def suggest_di_model(code: str, description: str, grade: str = "") -> str:
     if "real-world" in d or "word problem" in d or "problems" in d:
         return "bar_model"
     return "ten_frame"
+
+
+def _picture_model(c: str, d: str) -> str:
+    """Time -> clock; fractions -> circles / bars / number lines; area -> unit
+    grids; perimeter -> labeled figures; measuring -> ruler / beaker /
+    thermometer; lines -> line types; shapes; data -> graphs. '' if none fits."""
+    # Time
+    if "elapsed time" in d:
+        return "elapsed_time"
+    if "clock" in d or "tell and write time" in d or ".M.2.1" in c and "time" in d:
+        return "clock"
+    # Fractions
+    if ".FR." in c or "fraction" in d or "halves" in d or "fourths" in d:
+        if ".FR.2.1" in c or "plot" in d or "number line" in d:
+            return "fraction_line"
+        if ".FR.2.2" in c or "equivalent" in d or "compare" in d:
+            return "fraction_bar"
+        if c.startswith("MA.1.") or c.startswith("MA.2.") or "circles" in d:
+            return "fraction_circle"
+        return "fraction_bar"
+    # Area / perimeter
+    if "perimeter" in d and "area" not in d:
+        return "perimeter"
+    if "area" in d and ("unit square" in d or "covering" in d):
+        return "area_grid"
+    if "area" in d and "multiplication formula" in d:
+        return "area_grid"
+    if "perimeter" in d and "area" in d:
+        return "area_grid" if "composite" in d else "perimeter"
+    if "area" in d:
+        return "area_grid"
+    # Geometry
+    if ("lines" in d and ("ray" in d or "parallel" in d or "perpendicular" in d)):
+        return "lines"
+    if ".GR.1." in c or "quadrilateral" in d or "symmetry" in d or "two-dimensional figure" in d:
+        return "shape"
+    # Measurement
+    if ".M.1." in c or "measure" in d:
+        if "beaker" in d or "liquid" in d and "measure" in d:
+            return "ruler"  # day/problem may switch to beaker/thermometer
+        if "four operations" in d or "real-world problems" in d:
+            return ""
+        return "ruler"
+    if "temperature" in d and "thermometer" in d:
+        return "thermometer"
+    # Data
+    if ".DP." in c:
+        if "bar graph" in d:
+            return "bar_graph"
+        if "line plot" in d:
+            return "line_plot"
+        if "pictograph" in d or "picture graph" in d:
+            return "picture_graph"
+        return "tally"
+    return ""
 
 
 _DI_PACKET_SCHEMA = (
@@ -1573,7 +1648,12 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
                "(e.g. 35 - 18 = 47 - 24): write the full equation; the two choices "
                "are 'TRUE because both sides are the same value' and 'FALSE because "
                "the sides are not the same value'; key the correct letter in "
-               "'answer'.\n"
+               "'answer'. ALSO set \"model\":\"balance\" and add \"left\" and "
+               "\"right\" strings holding each side of the = exactly (e.g. "
+               "\"left\":\"35 - 18\", \"right\":\"47 - 24\"). This draws a T-model so "
+               "students evaluate each side and compare to decide TRUE or FALSE. Use "
+               "\"model\":\"balance\" with left/right for EVERY true/false equation "
+               "item, in watch_it, try_it, on_your_own and the exit ticket.\n"
                "- 'Find the number that makes the equation true' with an unknown BOX "
                "in ANY position (e.g. 54 - 16 = 49 - [] ; [] + 8 = 68 - 37): write "
                "the equation with [] for the unknown; the choices are NUMBERS; the "
@@ -1638,7 +1718,16 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
             f"  - ten_frame: counts/sums within 20 — \"value\" (0-20)\n"
             f"  - base_ten: place value, tens & ones — \"value\"\n"
             f"  - pairing: even/odd as pairs — \"value\" (0-30)\n"
-            f"  - bar_model: choose the RIGHT bar per problem and put it on the "
+            f"  - balance: a T-chart for EQUAL-SIGN items — draws each side of the = "
+            f"in its own column so students evaluate both sides and compare. Put "
+            f"\"left\" and \"right\" strings on the problem holding each side exactly. "
+            f"Use it for true/false equations (e.g. \"left\":\"35 - 18\", "
+            f"\"right\":\"47 - 24\") AND for find-the-unknown equations in ANY "
+            f"position, including two-sided ones — write the unknown as a box, e.g. "
+            f"\"left\":\"[] + 8\",\"right\":\"68 - 37\" or \"left\":\"54 - 16\","
+            f"\"right\":\"49 - []\".\n"
+            + _ms_guide()
+            + f"  - bar_model: choose the RIGHT bar per problem and put it on the "
             f"problem as a \"bar\" object — DO NOT force a two-part bar onto a "
             f"problem that isn't a simple part-part-whole:\n"
             f"      • simple join / separate / missing addend -> "
@@ -1661,6 +1750,16 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
                "FROM the bar, so the key can never disagree with the picture. Keep the "
                "same KIND of representation sensible for each problem.\n"
                if model == "bar_model" else "")
+            + ("EQUAL-SIGN / T-CHART PACKET: every problem in EVERY section — "
+               "watch_it, try_it, EACH on_your_own, and the exit_ticket — MUST carry "
+               "\"left\" and \"right\" strings (each side of the = for that problem) "
+               "so the T-chart is drawn on every item. For true/false items keep the "
+               "'choices' as 'TRUE because both sides are the same value' / 'FALSE "
+               "because the sides are not the same value' and key the correct letter "
+               "in 'answer'. For find-the-unknown items write the unknown as a box [] "
+               "in the correct side, make the 'choices' NUMBERS, and key the number "
+               "that makes both sides equal. Vary where the box is, like the test.\n"
+               if model == "balance" else "")
             + ("KINDERGARTEN RULE — ABSOLUTE: stay inside the NUMBER RANGE above "
                + (f"(0-{number_max}) " if number_max else "(the numbers this test "
                   "used — for Topic 1 that is 0-5) ")
@@ -1678,7 +1777,13 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
             f"Only WATCH IT is drawn for the student — it is the worked example, so put "
             f"the day-model's numeric fields ON watch_it. Try it and On your own are "
             f"the STUDENT's to draw and solve, so they carry NO numeric fields and no "
-            f"picture.\n\n"
+            f"picture — EXCEPT the picture models (clock, elapsed_time, fraction_circle, "
+            f"fraction_bar, fraction_line, area_grid, area_model, perimeter, ruler, "
+            f"beaker, thermometer, lines, shape, bar_graph, picture_graph, line_plot, "
+            f"tally): there the picture IS the question (read this clock, which "
+            f"fraction is shaded, find the area, name this line), so EVERY try_it, "
+            f"on_your_own and exit_ticket problem MUST carry that model's fields for "
+            f"ITS OWN picture. The drawing never prints the answer.\n\n"
             f"SCAFFOLDED MODELING (this is what makes it teachable): watch_it is not "
             f"just a picture — give it a \"steps\" list that WALKS THE METHOD one move "
             f"at a time (e.g. 'Step 1: draw 3 rows', 'Step 2: put 4 dots in each row', "
@@ -1881,6 +1986,152 @@ def generate_enrichment_packet(standards: list, grade: str,
                        "tlc_sessions": 1, "days": gen.get("days", []),
                        "opm": gen.get("opm", [])}],
             "ai_generated": True, "generated_by": settings.ai_model})
+        return base
+    except Exception as e:
+        base["ai_status"] = f"{type(e).__name__}: {str(e)[:200]}"
+        return base
+
+
+_REVIEW_SCHEMA = (
+    '[{"code":"MA.3.NSO.2.2","review_tip":"one short reminder of the method, in '
+    'kid words",'
+    '"worked":{"problem":"a fully worked example problem (real numbers), stated in '
+    'full","model":"optional model name from the allowed list","value":12,'
+    '"steps":["Step 1 — the first concrete move","Step 2","Step 3 — write the '
+    'answer"],"answer":"the worked answer"},'
+    '"practice":[{"text":"a practice problem the student solves, stated in full",'
+    '"choices":["A opt","B opt","C opt","D opt"],"answer":"the correct option "'
+    '(verbatim one of the choices) — TEACHER KEY only"}]}]')
+
+
+def _review_domain_blocks(client, domain: dict, grade: str,
+                          number_max: int | None, tier2: list | None) -> list:
+    """One bounded AI call: for every standard in ONE domain, a worked example +
+    a few practice problems that mirror how that standard is tested. Returns a
+    list of standard-block dicts (code, review_tip, worked, practice)."""
+    standards = domain.get("standards", [])[:10]
+    if not standards:
+        return []
+    std_ctx = _std_context(standards)
+    model_hint = "; ".join(
+        f"{s.get('code','')} -> "
+        f"{suggest_di_model(s.get('code',''), s.get('description',''), grade)}"
+        for s in standards)
+    young = (grade or "").upper() in ("PK", "K", "1")
+    range_rule = (
+        f"NUMBER RANGE — HARD LIMIT: every number in every problem, step, choice "
+        f"and answer must be between 0 and {number_max}. Never exceed {number_max}.\n"
+        if number_max else "")
+    k_rule = (
+        "KINDERGARTEN RULE: numbers 0-5 only (or the range above), count by ones, "
+        "use five_frame or counters, never tens/base-ten or above-grade content.\n"
+        if (grade or "").upper() == "K" else "")
+    prompt = (
+        f"You are an elementary math coach building a CUMULATIVE REVIEW packet for "
+        f"Grade {grade} students to get ready for their FAST PM2 progress-monitoring "
+        f"test. This section covers the DOMAIN: {domain.get('name','')}.\n\n"
+        f"These are the benchmarks from this domain that students have ALREADY been "
+        f"tested on this year (weakest first — spend the clearest examples on the "
+        f"ones they struggled with most):\n{std_ctx}\n\n"
+        f"TIER 2 academic words to weave in where natural: {', '.join(tier2 or [])}\n\n"
+        f"For EACH benchmark above, write ONE review block:\n"
+        f"- review_tip: one short, friendly reminder of the method (kid words).\n"
+        f"- worked: ONE fully worked example that SHOWS the student how to do it — "
+        f"the problem stated in full, a short numbered \"steps\" list that walks the "
+        f"method one move at a time, and the final \"answer\" written out. This is a "
+        f"STUDY example, so it DOES show the answer.\n"
+        f"- practice: {'2' if young else '3'} fresh problems the STUDENT solves "
+        f"(mirroring how this benchmark is tested — same kind of question and number "
+        f"range). If the test is multiple choice, give each a \"choices\" array of "
+        f"3-4 SHORT options with exactly one correct; put the correct option in "
+        f"\"answer\" as a TEACHER KEY only. The practice problems do NOT show the "
+        f"answer to the student.\n\n"
+        f"WRITE EVERY PROBLEM IN FULL: state all the numbers and the exact question "
+        f"in words — solvable from the text alone. Never truncate, never use '…', "
+        f"never refer to a picture that isn't written into the problem.\n"
+        f"ANSWER MUST BE A CHOICE: when a problem has 'choices', the 'answer' MUST be "
+        f"exactly one of them (verbatim); distractors are plausible near-miss values "
+        f"(common student errors).\n"
+        f"{range_rule}{k_rule}"
+        f"VISUAL MODEL — REQUIRED: kids learn each standard through ITS model, so "
+        f"every 'worked' example MUST carry a \"model\" and that model's fields, "
+        f"using the model that fits the benchmark: {model_hint}. Time -> clock "
+        f"(elapsed time -> elapsed_time); fractions -> fraction_circle / "
+        f"fraction_bar / fraction_line; area -> area_grid; perimeter -> perimeter; "
+        f"measuring -> ruler / beaker / thermometer; true/false equations -> balance "
+        f"(the T-chart); MA.3.GR.1.1 -> lines (worked uses \"figure\":\"all\" or "
+        f"one figure); quadrilaterals / symmetry -> shape; data -> bar_graph / "
+        f"picture_graph / line_plot / tally. Allowed models and their fields:\n"
+        f"  - array (\"rows\",\"cols\"), equal_groups (\"a\",\"b\"), number_line "
+        f"(\"value\",\"max\"), five_frame/ten_frame/counters/base_ten/pairing "
+        f"(\"value\"), balance for true/false equations (\"left\",\"right\" "
+        f"strings, × and ÷ allowed), bar_model (a \"bar\" object)\n"
+        f"{_ms_guide()}"
+        f"PRACTICE PICTURES: when the benchmark's model is a picture model (clock, "
+        f"elapsed_time, fraction_*, area_grid, area_model, perimeter, ruler, beaker, "
+        f"thermometer, lines, shape, bar_graph, picture_graph, line_plot, tally) the "
+        f"picture IS the question — EVERY practice problem MUST also carry "
+        f"\"model\" and its fields for its OWN picture (its own time, fraction, "
+        f"rows/cols, figure…). The practice picture never prints the answer. Other "
+        f"models: practice problems carry NO model fields.\n\n"
+        f"Return ONLY a JSON array, one object per benchmark above, matching:\n"
+        f"{_REVIEW_SCHEMA}\n{_PLAIN}")
+    arr, _ = _llm_json(
+        client, prompt,
+        "You output ONLY a valid JSON array, no prose or fences. Finish every "
+        "object completely.", 16000)
+    if not arr:
+        return []
+    # Keep only blocks whose code is one we asked for; preserve weakest-first order.
+    want = {s.get("code", "") for s in standards}
+    desc = {s.get("code", ""): s.get("description", "") for s in standards}
+    by_code = {str(b.get("code", "")): b for b in arr if isinstance(b, dict)}
+    out = []
+    for s in standards:
+        code = s.get("code", "")
+        b = by_code.get(code)
+        if not b:
+            continue
+        b["code"] = code
+        b["description"] = desc.get(code, "")
+        b["suggested_model"] = suggest_di_model(code, desc.get(code, ""), grade)
+        out.append(b)
+    return out
+
+
+def generate_review_packet(domains: list, grade: str,
+                           number_max: int | None = None,
+                           tier2: list | None = None) -> dict:
+    """Generate ONE grade-wide CUMULATIVE REVIEW packet for FAST PM2 prep, covering
+    EVERY standard the grade has been tested on so far (topic tests + FAST),
+    grouped by domain and ordered weakest-first. For each standard: a worked study
+    example + a few practice problems that mirror how it is tested. Rendered by a
+    dedicated 'review' layout (not the tier/day DI machinery)."""
+    base = {"format": "review", "standard": "PM2 Cumulative Review",
+            "description": "PM2 Review — every standard tested so far",
+            "grade_level": grade, "topic_code": "PM2 Review",
+            "number_max": number_max, "domains": [], "ai_generated": False}
+    if not (settings.ai_provider == "anthropic" and settings.ai_api_key):
+        base["ai_status"] = ("AI is off — turn on AI_PROVIDER=anthropic, AI_API_KEY, "
+                             "AI_MODEL to write the review packet.")
+        return base
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=settings.ai_api_key, timeout=480.0,
+                                     max_retries=2)
+        out_domains = []
+        for dom in domains:
+            blocks = _review_domain_blocks(client, dom, grade, number_max, tier2)
+            if blocks:
+                out_domains.append({"name": dom.get("name", ""),
+                                    "strand": dom.get("strand", ""),
+                                    "standards": blocks})
+        base["domains"] = out_domains
+        if out_domains:
+            base["ai_generated"] = True
+            base["generated_by"] = settings.ai_model
+        else:
+            base["ai_status"] = "the model did not return usable review content"
         return base
     except Exception as e:
         base["ai_status"] = f"{type(e).__name__}: {str(e)[:200]}"
