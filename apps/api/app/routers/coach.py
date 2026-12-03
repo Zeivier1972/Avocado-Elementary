@@ -2513,10 +2513,13 @@ def _review_scope(db, tenant_id: str, grade: str) -> list:
     tok = f"MA.{grade.upper()}."
     codes: set = set()
 
-    # 1) Topic-test standards for this grade (blueprint + items).
-    forms = db.query(AssessmentForm).filter(
-        AssessmentForm.tenant_id == tenant_id,
-        AssessmentForm.grade == grade).all()
+    # 1) Topic-test standards for this grade (blueprint + items). Match the grade
+    #    tolerantly ('2' == '02' == 'Grade 2', 'K' == 'KG') so a form whose grade
+    #    was stored in another format is never silently left out of the review.
+    gk = _grade_key(grade)
+    forms = [f for f in db.query(AssessmentForm).filter(
+                 AssessmentForm.tenant_id == tenant_id).all()
+             if _grade_key(f.grade) == gk]
     form_ids = [f.id for f in forms]
     for f in forms:
         for c in (f.standards or []):

@@ -3,5 +3,5 @@
 # Bump BUILD whenever behavior changes so the running deploy is identifiable
 # from the UI (Coach header) and /health. This lets us confirm at a glance
 # whether the latest code is actually live before regenerating guides.
-__version__ = "0.113.5"
-__build__ = "2026-12-03-area-perimeter-force-drawn-figure"
+__version__ = "0.113.6"
+__build__ = "2026-12-03-review-scope-grade-tolerant-match"
