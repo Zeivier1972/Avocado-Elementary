@@ -1972,9 +1972,12 @@ def _di_target(by_standard: list) -> dict:
             "needs_di": needs, "note": note}
 
 
-def _name_key(name: str) -> tuple:
-    """Order-independent key for a teacher name ('Chatterton Claudia' ==
-    'Claudia, Chatterton'), so results names match the master-schedule names."""
+def _teacher_name_key(name: str) -> tuple:
+    """Order-independent key for a TEACHER name ('Chatterton Claudia' ==
+    'Claudia, Chatterton'), so results names match the master-schedule names.
+    Unlike the roster _name_key, this keeps section codes (e.g. 'A13') and
+    initials intact — teacher labels are matched to the schedule as-is, not
+    normalized like student names."""
     import re as _re
     return tuple(sorted(t for t in _re.split(r"[\s,]+", (name or "").lower()) if t))
 
@@ -1991,7 +1994,7 @@ def _wrong_grade_teachers(db, f: AssessmentForm) -> set:
     sched: dict = {}
     for name, g in db.query(ScheduleBlock.teacher_name, ScheduleBlock.grade).filter(
             ScheduleBlock.tenant_id == f.tenant_id).all():
-        k = _name_key(name)
+        k = _teacher_name_key(name)
         if k:
             sched.setdefault(k, set()).add((g or "").strip().upper())
     if not sched:
@@ -2001,7 +2004,7 @@ def _wrong_grade_teachers(db, f: AssessmentForm) -> set:
             TopicResult.form_id == f.id).distinct().all():
         if not name:
             continue
-        grades = sched.get(_name_key(name))
+        grades = sched.get(_teacher_name_key(name))
         if grades and fg not in grades:   # known to the schedule, but not this grade
             bad.add(name)
     return bad
