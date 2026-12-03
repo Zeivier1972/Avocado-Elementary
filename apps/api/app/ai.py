@@ -1664,6 +1664,13 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
                f"{number_max}. EVERY number in EVERY statement, step, problem, "
                f"choice and OPM must be between 0 and {number_max}. Never use a "
                f"number larger than {number_max}.\n" if number_max else "")
+            + ("NO DECIMALS — this grade has not learned decimal notation (that "
+               "starts in Grade 4); students work in fractions and mixed numbers. In "
+               "EVERY student-visible string (statement, steps, problem, choices, "
+               "answer) write a quantity as a whole number, a fraction, or a mixed "
+               "number — never with a decimal point (a length is '3 1/4 inches', "
+               "never '3.25'). A ruler/number-line mark reads as a whole or mixed "
+               "number.\n" if (grade or "").upper() in ("PK", "K", "1", "2", "3") else "")
             +
             f"CRITICAL: EVERY problem, in EVERY tier and EVERY section (watch_it, "
             f"try_it, on_your_own, OPM), MUST assess THIS EXACT benchmark ({code}). "
@@ -2026,6 +2033,17 @@ def _review_domain_blocks(client, domain: dict, grade: str,
         "KINDERGARTEN RULE: numbers 0-5 only (or the range above), count by ones, "
         "use five_frame or counters, never tens/base-ten or above-grade content.\n"
         if (grade or "").upper() == "K" else "")
+    decimals_rule = (
+        f"NO DECIMALS — this is Grade {grade}. Students have NOT learned decimal "
+        f"notation yet (decimals start in Grade 4), they work in FRACTIONS and MIXED "
+        f"NUMBERS. In EVERY student-visible string (problem, steps, choices, answer) "
+        f"write a quantity as a whole number, a fraction, or a mixed number — NEVER "
+        f"with a decimal point. A length is '3 1/4 inches' (three and one-fourth), "
+        f"never '3.25 inches'; on a ruler or number line a mark reads as a whole "
+        f"number or a mixed number. (You MAY still pass a number like 3.25 in a ruler "
+        f"or line_plot model FIELD — the picture draws it as 3 1/4 — but it must never "
+        f"appear as a decimal in any text, choice or answer.)\n"
+        if (grade or "").upper() in ("PK", "K", "1", "2", "3") else "")
     prompt = (
         f"You are an elementary math coach building a CUMULATIVE REVIEW packet for "
         f"Grade {grade} students to get ready for their FAST PM2 progress-monitoring "
@@ -2052,7 +2070,18 @@ def _review_domain_blocks(client, domain: dict, grade: str,
         f"ANSWER MUST BE A CHOICE: when a problem has 'choices', the 'answer' MUST be "
         f"exactly one of them (verbatim); distractors are plausible near-miss values "
         f"(common student errors).\n"
-        f"{range_rule}{k_rule}"
+        f"{range_rule}{k_rule}{decimals_rule}"
+        f"DATA STANDARDS (bar graph / pictograph / line plot / tally): the graph IS "
+        f"the question, so give REAL data — \"categories\" and \"values\" of the SAME "
+        f"length (e.g. \"categories\":[\"Red\",\"Blue\",\"Green\"],\"values\":[8,5,6]) "
+        f"on the worked example AND on EVERY practice problem; a pictograph also needs "
+        f"\"key\" (how many each ★ stands for) and a line_plot needs \"values\" as the "
+        f"full list of data points (e.g. [4,4,5,5,5,6]). When ONE data benchmark "
+        f"covers several graph types, VARY the representation across its practice "
+        f"problems — make one a bar_graph, one a picture_graph, one a line_plot or "
+        f"tally — each as that problem's own \"model\" with its own fields, so students "
+        f"practice reading each kind. Ask real questions about the data (how many more, "
+        f"which had the most, the total).\n"
         f"VISUAL MODEL — REQUIRED: kids learn each standard through ITS model, so "
         f"every 'worked' example MUST carry a \"model\" and that model's fields, "
         f"using the model that fits the benchmark: {model_hint}. Time -> clock "
