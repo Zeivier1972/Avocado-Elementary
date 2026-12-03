@@ -1047,6 +1047,14 @@ def _balance_svg(left, right, reveal: bool = True) -> str:
     return "".join(parts)
 
 
+def _model_name(m) -> str:
+    """A model is addressed by a short string name. The AI sometimes puts a dict
+    (or other non-string) in a "model" field; since models are matched with set
+    membership (e.g. `model in PICTURE_MODELS`), a dict would raise 'unhashable
+    type'. Treat anything that isn't a string as 'no model'."""
+    return m if isinstance(m, str) else ""
+
+
 def svg_model(model: str, spec: dict, reveal: bool = True) -> str:
     """Draw the chosen model for one problem's spec, recovering the numbers from
     the problem text when the structured fields are missing. reveal=False renders a
@@ -1054,6 +1062,7 @@ def svg_model(model: str, spec: dict, reveal: bool = True) -> str:
     student solves)."""
     if not isinstance(spec, dict):
         return ""
+    model = _model_name(model)
     try:
         if model in PICTURE_MODELS:
             return _ms.draw(model, spec, reveal=reveal)
@@ -1275,6 +1284,7 @@ def _steps_html(steps, asd: bool = False) -> str:
 def _has_model_fields(spec: dict, model: str) -> bool:
     """Whether a problem can draw its model. Bar models always can (they recover
     numbers from the problem text); the others need a structured field."""
+    model = _model_name(model)
     if model in ("bar_model", "part_whole", "number_bond"):
         return True
     if model in ("balance", "t_chart", "true_false", "equation"):
@@ -1373,7 +1383,7 @@ _PRACTICE_MODELS = PICTURE_MODELS | {"balance", "t_chart", "true_false", "equati
 
 
 def _review_practice_html(p: dict, smodel: str) -> str:
-    pm = p.get("model") or smodel
+    pm = _model_name(p.get("model")) or smodel
     if pm in _PRACTICE_MODELS and _has_model_fields(p, pm):
         return _problem_html(pm, {**p, "model": pm, "show_model": True})
     return _problem_html("none", {**p, "show_model": False})
@@ -1447,7 +1457,7 @@ def _render_review(out: list, packet: dict) -> None:
             w = s.get("worked") or {}
             smodel = _review_model(s)
             if w:
-                wm = w.get("model") or smodel
+                wm = _model_name(w.get("model")) or smodel
                 if wm and not _has_model_fields(w, wm) and smodel and _has_model_fields(w, smodel):
                     wm = smodel
                 wvis = (svg_model(wm, w, reveal=True)
@@ -1765,7 +1775,7 @@ def render_di_packet_html(packet: dict, for_pdf: bool = False) -> str:
             # One visual model per DAY, so I do -> We do -> You do all use the
             # SAME representation (gradual release). Variety happens between days
             # and tiers, never within a day.
-            dmodel = day.get("model", model)
+            dmodel = _model_name(day.get("model")) or _model_name(model) or "none"
             out.append(f'<div class="day{dpb}" style="background:{hexc}">Day {_esc(day.get("day"))} — {_esc(day.get("title"))}'
                        f'<span class="small">{_esc(day.get("pacing"))}</span></div>')
             # Watch it — the ONLY place the model is drawn and worked (the demo /
