@@ -11,6 +11,15 @@ const GRADE_CEILING: Record<string, string> = {
   PK: "5", K: "5", "1": "20", "2": "100", "3": "1000",
 };
 
+// Turn raw fetch/HTTP errors into something a teacher can act on.
+function friendly(m: string): string {
+  if (!m) return "Something went wrong — please try again.";
+  if (/failed to fetch|networkerror|load failed/i.test(m))
+    return "Couldn't reach the server — it may be deploying. Wait a minute and try again.";
+  if (/^409/.test(m)) return "Not ready yet — give it a moment.";
+  return m;
+}
+
 function Pm2ReviewInner() {
   const router = useRouter();
   const params = useSearchParams();
@@ -27,6 +36,16 @@ function Pm2ReviewInner() {
   const [showFix, setShowFix] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [recent, setRecent] = useState<any[]>([]);
+
+  function loadRecent() {
+    api
+      .listPackets()
+      .then((r: any) =>
+        setRecent((r.packets || []).filter((p: any) => p.format === "review"))
+      )
+      .catch(() => {});
+  }
 
   useEffect(() => {
     if (!getToken()) {
@@ -34,9 +53,29 @@ function Pm2ReviewInner() {
       return;
     }
     api.health().then(setBuild).catch(() => setBuild(null));
-    api.me().then(setMe).catch((e) => setErr((e as Error).message));
+    api.me().then(setMe).catch((e) => setErr(friendly((e as Error).message)));
+    loadRecent();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function reopen(id: string) {
+    try {
+      const p = await api.getDiPackets(id);
+      if (p.status === "ready") {
+        setPacketId(id);
+        setPacket(p.content);
+        setShowFix(false);
+        setMsg("");
+        setErr("");
+      } else if (p.status === "error") {
+        setErr(p.error || "That packet failed to generate.");
+      } else {
+        setMsg("That packet is still generating.");
+      }
+    } catch (e) {
+      setErr(friendly((e as Error).message));
+    }
+  }
 
   // Load the scope preview whenever the grade changes.
   useEffect(() => {
@@ -50,7 +89,7 @@ function Pm2ReviewInner() {
     api
       .reviewScope(grade)
       .then(setScope)
-      .catch((e) => setErr((e as Error).message))
+      .catch((e) => setErr(friendly((e as Error).message)))
       .finally(() => setScopeBusy(false));
   }, [grade]);
 
@@ -81,6 +120,7 @@ function Pm2ReviewInner() {
           setPacket(p.content);
           setMsg("");
           done = true;
+          loadRecent();
           break;
         }
         if (p.status === "error") {
@@ -89,11 +129,19 @@ function Pm2ReviewInner() {
           done = true;
           break;
         }
-        setMsg(
-          `Still generating… (${secs}s). A full cumulative review covers every ` +
-            `tested standard, so it usually takes 2–6 minutes. You can leave this ` +
-            `open — it will appear when ready.`
-        );
+        const prog = p?.content?._progress;
+        if (prog?.total) {
+          setMsg(
+            `Writing ${prog.name || "domain"}… (${prog.done} of ${prog.total} ` +
+              `domains · ${secs}s). You can leave this open — it appears when ready.`
+          );
+        } else {
+          setMsg(
+            `Still generating… (${secs}s). A full cumulative review covers every ` +
+              `tested standard, so it usually takes 2–6 minutes. You can leave this ` +
+              `open — it will appear when ready.`
+          );
+        }
       }
       if (!done) {
         setMsg(
@@ -102,7 +150,7 @@ function Pm2ReviewInner() {
         );
       }
     } catch (e) {
-      setErr((e as Error).message);
+      setErr(friendly((e as Error).message));
       setMsg("");
     } finally {
       setBusy(false);
@@ -304,7 +352,7 @@ function Pm2ReviewInner() {
             <div className="mt-4 flex flex-wrap gap-3">
               <button
                 onClick={() =>
-                  openDiPacketHtml(packetId).catch((e) => setErr((e as Error).message))
+                  openDiPacketHtml(packetId).catch((e) => setErr(friendly((e as Error).message)))
                 }
                 className="bg-avocado-dark text-white rounded-xl px-4 py-2 text-sm font-semibold"
               >
@@ -313,7 +361,7 @@ function Pm2ReviewInner() {
               <button
                 onClick={() =>
                   downloadDiPacketPdf(packetId, `PM2-Review-${GRADE_LABEL(grade)}`).catch(
-                    (e) => setErr((e as Error).message)
+                    (e) => setErr(friendly((e as Error).message))
                   )
                 }
                 className="border border-gray-200 rounded-xl px-4 py-2 text-sm font-semibold text-gray-700"
@@ -349,6 +397,63 @@ function Pm2ReviewInner() {
             packetId={packetId}
             onChange={(p: any) => setPacket(p)}
           />
+        )}
+
+        {/* My packets — reopen a review from before (a long job survives a close). */}
+        {recent.length > 0 && (
+          <div className="bg-white rounded-2xl border border-gray-100 p-5">
+            <div className="text-sm font-semibold text-gray-700 mb-2">
+              📚 Your recent reviews
+            </div>
+            <div className="divide-y divide-gray-100">
+              {recent.slice(0, 12).map((p: any) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-3 py-2 text-sm"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-gray-800">{p.title}</div>
+                    <div className="text-[11px] text-gray-400">
+                      {p.created_at ? new Date(p.created_at).toLocaleString() : ""} ·{" "}
+                      <span
+                        className={
+                          p.status === "ready"
+                            ? "text-green-700"
+                            : p.status === "error"
+                            ? "text-red-600"
+                            : "text-amber-600"
+                        }
+                      >
+                        {p.status}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {p.status === "ready" && (
+                      <>
+                        <button
+                          onClick={() => reopen(p.id)}
+                          className="text-avocado-dark font-semibold hover:underline"
+                        >
+                          Open
+                        </button>
+                        <button
+                          onClick={() =>
+                            downloadDiPacketPdf(p.id, p.title || "PM2-Review").catch(
+                              (e) => setErr(friendly((e as Error).message))
+                            )
+                          }
+                          className="text-gray-500 hover:underline"
+                        >
+                          PDF
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
       </div>
     </main>

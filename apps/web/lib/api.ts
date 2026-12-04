@@ -255,6 +255,7 @@ export const api = {
       }),
     }),
   getDiPackets: (id: string) => req(`/coach/di-packets/${id}`),
+  listPackets: () => req(`/coach/packets`),
   diGrouping: (form_id: string) =>
     req(`/coach/di-grouping?form_id=${encodeURIComponent(form_id)}`),
   reviewScope: (grade: string) =>

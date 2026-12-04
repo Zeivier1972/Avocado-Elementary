@@ -2641,8 +2641,21 @@ def _run_review_packet_job(packet_id: str, grade: str,
         all_std = [s for d in domains for s in d.get("standards", [])]
         tier2 = [e["word"] for e in tier2_for_standards(all_std)] if all_std else []
         number_max = _effective_number_max(None, number_max_override, grade)
+
+        from sqlalchemy.orm.attributes import flag_modified
+
+        def _progress(done, total, name):
+            # Live progress so the page can show '3 of 6 domains — Fractions…'
+            try:
+                rec.content = {**(rec.content or {}), "_progress": {
+                    "done": done, "total": total, "name": name}}
+                db.add(rec)
+                db.commit()
+            except Exception:
+                db.rollback()
+
         packet = generate_review_packet(domains, grade, number_max=number_max,
-                                        tier2=tier2)
+                                        tier2=tier2, progress_cb=_progress)
         # Keep every multiple-choice answer inside its choices (study worked
         # examples + practice), reusing the DI answer-reconciler per item.
         for d in packet.get("domains", []):
@@ -2903,6 +2916,30 @@ def regenerate_review_problem(
     return {"ok": True, "item": newp}
 
 
+@router.get("/packets")
+def list_packets(
+    limit: int = Query(40),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """A library of the coach's generated packets (DI + PM2 review), newest first,
+    so a long job survives a page close and past packets are easy to reopen."""
+    rows = (db.query(DiPacket)
+            .filter(DiPacket.tenant_id == user.tenant_id)
+            .order_by(DiPacket.created_at.desc())
+            .limit(max(1, min(limit, 100))).all())
+    out = []
+    for r in rows:
+        c = r.content if isinstance(r.content, dict) else {}
+        fmt = c.get("format") or ("enrichment" if c.get("enrichment") else "di")
+        out.append({
+            "id": r.id, "title": r.title, "status": r.status, "error": r.error,
+            "grade": r.grade_level, "standard": r.standard, "teacher": r.teacher,
+            "format": fmt, "ai_generated": r.ai_generated,
+            "created_at": r.created_at.isoformat() if r.created_at else None})
+    return {"packets": out}
+
+
 @router.get("/di-packets/{packet_id}")
 def get_di_packets(
     packet_id: str,
@@ -2938,8 +2975,14 @@ def di_packets_html(
     if dl:
         fn = f"DI-Packet-G{rec.grade_level}-{rec.standard}.html"
         headers["Content-Disposition"] = f'attachment; filename="{fn}"'
-    return Response(content=render_di_packet_html(rec.content),
-                    media_type="text/html", headers=headers)
+    try:
+        html = render_di_packet_html(rec.content)
+    except Exception as e:
+        raise HTTPException(500, "This packet couldn't be opened — one of its "
+                                 "problems is malformed. Try the 'Fix a problem' "
+                                 "panel to reroll it, or regenerate the packet. "
+                                 f"[{type(e).__name__}]")
+    return Response(content=html, media_type="text/html", headers=headers)
 
 
 @router.get("/di-packets/{packet_id}/pdf")
@@ -2962,7 +3005,13 @@ def di_packets_pdf(
     base = (f"DI-Packet-G{rec.grade_level}"
             + (f"-{tc_slug}" if tc_slug else "")
             + f"-{rec.standard}")
-    pdf = render_di_packet_pdf(rec.content)
+    try:
+        pdf = render_di_packet_pdf(rec.content)
+    except Exception as e:
+        raise HTTPException(500, "This packet couldn't be rendered to PDF — one of "
+                                 "its problems is malformed. Try the 'Fix a problem' "
+                                 "panel to reroll it, or regenerate the packet. "
+                                 f"[{type(e).__name__}]")
     if pdf:
         return Response(
             content=pdf, media_type="application/pdf",

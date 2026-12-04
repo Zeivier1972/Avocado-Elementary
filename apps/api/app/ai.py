@@ -2153,12 +2153,16 @@ def _review_domain_blocks(client, domain: dict, grade: str,
 
 def generate_review_packet(domains: list, grade: str,
                            number_max: int | None = None,
-                           tier2: list | None = None) -> dict:
+                           tier2: list | None = None,
+                           progress_cb=None) -> dict:
     """Generate ONE grade-wide CUMULATIVE REVIEW packet for FAST PM2 prep, covering
     EVERY standard the grade has been tested on so far (topic tests + FAST),
     grouped by domain and ordered weakest-first. For each standard: a worked study
     example + a few practice problems that mirror how it is tested. Rendered by a
-    dedicated 'review' layout (not the tier/day DI machinery)."""
+    dedicated 'review' layout (not the tier/day DI machinery).
+
+    progress_cb(done, total, name), when given, is called after each domain so a
+    background job can report live progress ('3 of 6 domains…')."""
     base = {"format": "review", "standard": "PM2 Cumulative Review",
             "description": "PM2 Review — every standard tested so far",
             "grade_level": grade, "topic_code": "PM2 Review",
@@ -2172,12 +2176,18 @@ def generate_review_packet(domains: list, grade: str,
         client = anthropic.Anthropic(api_key=settings.ai_api_key, timeout=480.0,
                                      max_retries=2)
         out_domains = []
-        for dom in domains:
+        total = len(domains)
+        for i, dom in enumerate(domains):
             blocks = _review_domain_blocks(client, dom, grade, number_max, tier2)
             if blocks:
                 out_domains.append({"name": dom.get("name", ""),
                                     "strand": dom.get("strand", ""),
                                     "standards": blocks})
+            if progress_cb:
+                try:
+                    progress_cb(i + 1, total, dom.get("name", ""))
+                except Exception:
+                    pass
         base["domains"] = out_domains
         if out_domains:
             base["ai_generated"] = True
