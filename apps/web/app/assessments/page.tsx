@@ -196,6 +196,8 @@ export default function AssessmentsPage() {
           </p>
         </div>
 
+        <SmartImport />
+
         {/* Upload */}
         <div className="bg-white rounded-2xl border border-gray-100 p-5">
           <div className="grid sm:grid-cols-2 gap-4">
@@ -926,6 +928,104 @@ function ResultsPanel({
           </table>
         </div>
       </details>
+    </div>
+  );
+}
+
+// Smart import: drop any data file, see what it is + a preview, then import —
+// instead of guessing which of the many upload spots is the right one.
+function SmartImport() {
+  const [det, setDet] = useState<any>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState("");
+
+  async function onPick(f: File | null) {
+    setDet(null);
+    setMsg("");
+    setFile(f);
+    if (!f) return;
+    setBusy("detect");
+    try {
+      const form = new FormData();
+      form.append("file", f);
+      setDet(await api.detectImport(form));
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+  async function doImport() {
+    if (!file) return;
+    setBusy("import");
+    setMsg("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const r = await api.importExcel(form);
+      setMsg(
+        `Imported ✓ ${r.students_new ?? r.imported ?? ""} ${
+          r.format || det?.label || ""
+        }`.trim()
+      );
+      setDet(null);
+      setFile(null);
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <div className="bg-white rounded-2xl border border-dashed border-avocado/40 p-5">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div>
+          <div className="font-semibold text-gray-800">⚡ Smart import</div>
+          <div className="text-sm text-gray-500">
+            Drop any data file (roster, i-Ready, FAST) — we detect what it is and
+            show a preview before importing.
+          </div>
+        </div>
+        <label className="bg-avocado-dark text-white rounded-xl px-4 py-2 text-sm font-semibold cursor-pointer">
+          {busy === "detect" ? "Reading…" : "Choose file"}
+          <input
+            type="file"
+            className="hidden"
+            accept=".csv,.xlsx,.xls"
+            onChange={(e) => onPick(e.target.files?.[0] ?? null)}
+          />
+        </label>
+      </div>
+
+      {det && (
+        <div className="mt-3 rounded-xl border border-gray-100 bg-gray-50 p-3 text-sm">
+          <div className="font-semibold text-gray-800">
+            Detected: {det.label}
+          </div>
+          {det.summary && <div className="text-gray-600 mt-0.5">{det.summary}</div>}
+          {det.warn && (
+            <div className="text-amber-700 mt-1 text-[13px]">⚠ {det.warn}</div>
+          )}
+          <div className="mt-2 flex items-center gap-2">
+            {det.route === "excel" ? (
+              <button
+                onClick={doImport}
+                disabled={busy === "import"}
+                className="bg-avocado-dark text-white rounded-lg px-3 py-1.5 text-sm font-semibold disabled:opacity-50"
+              >
+                {busy === "import" ? "Importing…" : "Import now"}
+              </button>
+            ) : (
+              <span className="text-[13px] text-gray-500">
+                Use the specific uploader for this file type.
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+      {msg && <div className="mt-2 text-sm text-gray-600">{msg}</div>}
     </div>
   );
 }

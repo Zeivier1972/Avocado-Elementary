@@ -2921,6 +2921,20 @@ def regenerate_review_problem(
     return {"ok": True, "item": newp}
 
 
+@router.post("/import/detect")
+async def import_detect(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Say what an uploaded file IS, with a short preview, WITHOUT importing it —
+    so the smart-import dropzone can show 'Detected: … — N students. Import?'
+    before anything is committed."""
+    from app.import_detect import classify
+    data = await file.read()
+    return {"filename": file.filename, **classify(data, file.filename or "")}
+
+
 class _ApproveReq(BaseModel):
     approved: bool = True
 

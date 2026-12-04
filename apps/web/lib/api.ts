@@ -103,6 +103,9 @@ export const api = {
   },
   importExcel: (form: FormData) =>
     req("/admin/import/excel", { method: "POST", body: form }),
+  // Detect what an uploaded file is (no import) for the smart dropzone preview.
+  detectImport: (form: FormData) =>
+    req("/coach/import/detect", { method: "POST", body: form }),
   reportsOverview: () => req("/reports/overview"),
   schoolGoal: () => req("/reports/school-goal"),
   gradeReport: (grade: string) => req(`/reports/grade/${grade}`),
