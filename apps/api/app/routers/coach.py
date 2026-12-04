@@ -2380,6 +2380,9 @@ def _run_di_packet_job(packet_id: str, grade: str, standard: str, form_id: str,
         if f:
             packet["topic_code"] = f.topic_code or ""
             packet["test_name"] = f.test_name or ""
+        from app.packet_qa import qa_normalize
+        _issues = qa_normalize(packet, grade)  # final safety net
+        packet["_qa"] = {"issues": _issues, "ok": not _issues}
 
         rec.content = packet
         rec.ai_generated = bool(packet.get("ai_generated"))
@@ -2464,6 +2467,9 @@ def _run_enrichment_packet_job(packet_id: str, grade: str, form_id: str,
         if f:
             packet["topic_code"] = f.topic_code or ""
             packet["test_name"] = f.test_name or ""
+        from app.packet_qa import qa_normalize
+        _issues = qa_normalize(packet, grade)  # final safety net
+        packet["_qa"] = {"issues": _issues, "ok": not _issues}
 
         rec.content = packet
         rec.ai_generated = bool(packet.get("ai_generated"))
@@ -2670,6 +2676,9 @@ def _run_review_packet_job(packet_id: str, grade: str,
         std_total = sum(len(d.get("standards", [])) for d in packet.get("domains", []))
         packet["standards_total"] = std_total
         packet["coverage"] = coverage  # what this review is (and isn't) built from
+        from app.packet_qa import qa_normalize
+        _issues = qa_normalize(packet, grade)  # final safety net: fix/flag problems
+        packet["_qa"] = {"issues": _issues, "ok": not _issues}
 
         rec.content = packet
         rec.ai_generated = bool(packet.get("ai_generated"))
