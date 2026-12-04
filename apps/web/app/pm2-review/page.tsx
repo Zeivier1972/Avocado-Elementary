@@ -112,6 +112,7 @@ function Pm2ReviewInner() {
 
   const total = scope?.standards_total ?? 0;
   const domains = scope?.domains ?? [];
+  const cov = scope?.coverage ?? {};
 
   return (
     <main className="min-h-screen bg-gray-50/60">
@@ -198,6 +199,45 @@ function Pm2ReviewInner() {
               This review will cover {total} standard(s) across {domains.length}{" "}
               domain(s):
             </div>
+
+            {/* What this is built from — and what it is NOT (coverage/provenance). */}
+            <div className="mt-3 rounded-xl border border-gray-100 bg-gray-50 p-3 text-[13px] text-gray-600 space-y-1">
+              <div className="font-semibold text-gray-700">What this covers</div>
+              <div>
+                📝 <b>{cov.topic_test_count ?? 0}</b> topic test
+                {cov.topic_test_count === 1 ? "" : "s"}
+                {Array.isArray(cov.topic_tests) && cov.topic_tests.length > 0 && (
+                  <span className="text-gray-400">
+                    {" "}
+                    (
+                    {cov.topic_tests
+                      .map((t: any) => t.topic_code || t.test_name)
+                      .filter(Boolean)
+                      .join(", ")}
+                    )
+                  </span>
+                )}
+              </div>
+              {cov.fast_present ? (
+                <div>
+                  📊 <b>FAST</b> benchmark export included
+                  {cov.from_fast_only ? (
+                    <span className="text-gray-400">
+                      {" "}
+                      (+{cov.from_fast_only} standard
+                      {cov.from_fast_only === 1 ? "" : "s"} only on FAST)
+                    </span>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="text-amber-700">
+                  ⚠ <b>FAST PM1 not included</b> — no FAST benchmark (item-level)
+                  export uploaded for this grade, so this review covers the{" "}
+                  <b>topic-test standards only</b>.
+                </div>
+              )}
+            </div>
+
             <div className="mt-3 space-y-3">
               {domains.map((d: any) => (
                 <div key={d.strand} className="border border-gray-100 rounded-xl p-3">

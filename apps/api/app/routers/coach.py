@@ -2503,7 +2503,7 @@ def _strand_of(code: str) -> str:
     return parts[2] if len(parts) >= 3 else ""
 
 
-def _review_scope(db, tenant_id: str, grade: str) -> list:
+def _review_scope(db, tenant_id: str, grade: str) -> tuple:
     """Every standard this GRADE has been assessed on so far — the union of the
     topic-test blueprints and the FAST benchmark item export — grouped by domain
     and ordered weakest-first (by class proficiency), so a cumulative PM2 review
@@ -2511,7 +2511,8 @@ def _review_scope(db, tenant_id: str, grade: str) -> list:
     its resolved benchmark context and a weak_pct (None when no scores yet)."""
     grade = (grade or "").strip()
     tok = f"MA.{grade.upper()}."
-    codes: set = set()
+    topic_codes: set = set()   # standards seen on topic tests
+    fast_codes: set = set()    # standards seen in the FAST item export
 
     # 1) Topic-test standards for this grade (blueprint + items). Match the grade
     #    tolerantly ('2' == '02' == 'Grade 2', 'K' == 'KG') so a form whose grade
@@ -2521,16 +2522,18 @@ def _review_scope(db, tenant_id: str, grade: str) -> list:
                  AssessmentForm.tenant_id == tenant_id).all()
              if _grade_key(f.grade) == gk]
     form_ids = [f.id for f in forms]
+    topic_tests = [{"topic_code": f.topic_code or "", "test_name": f.test_name or "",
+                    "item_count": f.item_count or 0} for f in forms]
     for f in forms:
         for c in (f.standards or []):
             if c:
-                codes.add(c)
+                topic_codes.add(c)
     if form_ids:
         for (c,) in (db.query(AssessmentItem.standard)
                      .filter(AssessmentItem.form_id.in_(form_ids))
                      .distinct().all()):
             if c:
-                codes.add(c)
+                topic_codes.add(c)
 
     # 2) FAST benchmark codes for this grade (grade token keeps it grade-scoped),
     #    with proficiency = points earned / possible across the grade's students.
@@ -2541,13 +2544,20 @@ def _review_scope(db, tenant_id: str, grade: str) -> list:
                       StudentBenchmarkResult.subject == "MATH",
                       StudentBenchmarkResult.benchmark_code.like(f"{tok}%"))
               .all()):
-        codes.add(r.benchmark_code)
+        fast_codes.add(r.benchmark_code)
         e = fast_agg.setdefault(r.benchmark_code, [0.0, 0.0])
         e[0] += r.points_earned or 0.0
         e[1] += r.points_possible or 0.0
     for code, (earned, possible) in fast_agg.items():
         if possible:
             fast_pct[code] = 100.0 * earned / possible
+
+    codes: set = topic_codes | fast_codes
+
+    def _source(c: str) -> str:
+        if c in topic_codes and c in fast_codes:
+            return "both"
+        return "topic" if c in topic_codes else "fast"
 
     # 3) Topic-test proficiency per standard (aggregate across the grade's forms).
     topic_pct: dict = {}
@@ -2587,7 +2597,8 @@ def _review_scope(db, tenant_id: str, grade: str) -> list:
         for c in cs:
             w = weak(c)
             std_dicts.append({**resolved.get(c, {"code": c, "description": ""}),
-                              "weak_pct": (round(w, 1) if w is not None else None)})
+                              "weak_pct": (round(w, 1) if w is not None else None),
+                              "source": _source(c)})
         dom_weak = [weak(c) for c in cs if weak(c) is not None]
         domains.append({
             "strand": strand, "name": _MATH_DOMAINS.get(strand, strand or "Other"),
@@ -2595,7 +2606,20 @@ def _review_scope(db, tenant_id: str, grade: str) -> list:
             "_avg": (sum(dom_weak) / len(dom_weak)) if dom_weak else None})
     domains.sort(key=lambda d: (d["_avg"] is None,
                                 d["_avg"] if d["_avg"] is not None else 999.0))
-    return domains
+
+    # Provenance so the UI and the packet can say exactly what this is built from
+    # (and, just as important, what is NOT in it — e.g. FAST PM1 not uploaded).
+    coverage = {
+        "grade": grade,
+        "topic_tests": topic_tests,
+        "topic_test_count": len(forms),
+        "fast_present": bool(fast_codes),
+        "standards_total": len(codes),
+        "from_topic_only": sum(1 for c in codes if _source(c) == "topic"),
+        "from_fast_only": sum(1 for c in codes if _source(c) == "fast"),
+        "from_both": sum(1 for c in codes if _source(c) == "both"),
+    }
+    return domains, coverage
 
 
 def _run_review_packet_job(packet_id: str, grade: str,
@@ -2611,7 +2635,7 @@ def _run_review_packet_job(packet_id: str, grade: str,
         rec = db.get(DiPacket, packet_id)
         if not rec:
             return
-        domains = _review_scope(db, rec.tenant_id, grade)
+        domains, coverage = _review_scope(db, rec.tenant_id, grade)
         # Flatten resolved standards for Tier-2 vocabulary.
         all_std = [s for d in domains for s in d.get("standards", [])]
         tier2 = [e["word"] for e in tier2_for_standards(all_std)] if all_std else []
@@ -2631,6 +2655,7 @@ def _run_review_packet_job(packet_id: str, grade: str,
         packet["number_max"] = number_max
         std_total = sum(len(d.get("standards", [])) for d in packet.get("domains", []))
         packet["standards_total"] = std_total
+        packet["coverage"] = coverage  # what this review is (and isn't) built from
 
         rec.content = packet
         rec.ai_generated = bool(packet.get("ai_generated"))
@@ -2724,13 +2749,15 @@ def review_scope(
     """Preview the standards a PM2 review for this grade would cover — the union of
     every topic test + FAST benchmark assessed so far, grouped by domain and
     ordered weakest-first — so the teacher sees the scope before generating."""
-    domains = _review_scope(db, user.tenant_id, grade)
+    domains, coverage = _review_scope(db, user.tenant_id, grade)
     total = sum(len(d["standards"]) for d in domains)
     out = [{"name": d["name"], "strand": d["strand"],
             "standards": [{"code": s["code"], "description": s.get("description", ""),
-                           "weak_pct": s.get("weak_pct")} for s in d["standards"]]}
+                           "weak_pct": s.get("weak_pct"), "source": s.get("source")}
+                          for s in d["standards"]]}
            for d in domains]
-    return {"grade": grade, "domains": out, "standards_total": total}
+    return {"grade": grade, "domains": out, "standards_total": total,
+            "coverage": coverage}
 
 
 @router.post("/review-packets")

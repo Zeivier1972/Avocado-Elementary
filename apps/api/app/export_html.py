@@ -1416,15 +1416,34 @@ def _render_review(out: list, packet: dict) -> None:
     domains = packet.get("domains") or []
     nmax = packet.get("number_max")
     total_std = sum(len(d.get("standards") or []) for d in domains)
+    cov = packet.get("coverage") or {}
+    # Say exactly what the review is built from — and, just as important, what is
+    # NOT in it (e.g. FAST PM1 not uploaded) — so coverage is never a mystery.
+    n_tests = cov.get("topic_test_count", 0)
+    test_names = [t.get("topic_code") or t.get("test_name")
+                  for t in (cov.get("topic_tests") or []) if (t.get("topic_code") or t.get("test_name"))]
+    src_bits = []
+    if n_tests:
+        names = (" (" + _esc(", ".join(test_names[:8])) + ")") if test_names else ""
+        src_bits.append(f"<b>{n_tests} topic test{'s' if n_tests != 1 else ''}</b>{names}")
+    if cov.get("fast_present"):
+        src_bits.append("the <b>FAST</b> benchmark export")
+    built = (" It is built from " + " and ".join(src_bits) + ".") if src_bits else ""
     intro = (f"This packet reviews <b>every standard your class has been tested on "
              f"so far</b> — {total_std} benchmark(s) across {len(domains)} domain(s) "
-             f"from the topic tests and FAST — to get students ready for "
-             f"<b>FAST PM2</b>. Each standard has a <b>worked example</b> to study, "
-             f"then <b>practice</b> to try. ")
+             f"— to get students ready for <b>FAST PM2</b>.{built} Each standard has a "
+             f"<b>worked example</b> to study, then <b>practice</b> to try. ")
     if nmax:
         intro += f"Numbers stay within <b>0–{nmax}</b>. "
     out.append(f'<div class="missed">{intro}The teacher <b>answer key</b> is on the '
                f'last page.</div>')
+    # If FAST contributed nothing, say so plainly rather than implying it's covered.
+    if cov and not cov.get("fast_present"):
+        out.append('<div class="missed" style="border-left-color:#C9880E;">'
+                   '<b>Note — FAST PM1 is not included.</b> No FAST benchmark (item-'
+                   'level) export has been uploaded for this grade, so this review '
+                   'covers the <b>topic-test standards only</b>. Upload a FAST item '
+                   'export to fold its standards in.</div>')
     if not domains:
         out.append('<div class="missed" style="border-left-color:#C0392B;">'
                    '<b>No tested standards found yet.</b> Upload this grade\'s topic-'
