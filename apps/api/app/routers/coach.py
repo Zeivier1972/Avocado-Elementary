@@ -61,6 +61,7 @@ from app.models import (
     User,
 )
 from app.routers.pacing import _resolve_standards
+from app import norm
 
 router = APIRouter(prefix="/coach", tags=["coach"])
 
@@ -1974,13 +1975,8 @@ def _di_target(by_standard: list) -> dict:
 
 
 def _teacher_name_key(name: str) -> tuple:
-    """Order-independent key for a TEACHER name ('Chatterton Claudia' ==
-    'Claudia, Chatterton'), so results names match the master-schedule names.
-    Unlike the roster _name_key, this keeps section codes (e.g. 'A13') and
-    initials intact — teacher labels are matched to the schedule as-is, not
-    normalized like student names."""
-    import re as _re
-    return tuple(sorted(t for t in _re.split(r"[\s,]+", (name or "").lower()) if t))
+    """Teacher↔master-schedule name key. Canonical impl in app.norm."""
+    return norm.teacher_name_key(name)
 
 
 def _wrong_grade_teachers(db, f: AssessmentForm) -> set:
@@ -3546,14 +3542,11 @@ async def import_results(
 
 
 def _norm_grade_key(g) -> str:
-    g = str(g or "").strip().upper().replace("GRADE", "").strip()
-    if g in ("0", "00", "K", "KG", "KINDER", "KINDERGARTEN"):
-        return "K"
-    return g.lstrip("0") or g
+    return norm.grade_key(g)
 
 
 def _grade_label(g: str) -> str:
-    return "Kindergarten" if g == "K" else f"Grade {g}"
+    return norm.grade_label(g)
 
 
 def _roster_students_for_rows(db, tenant_id, rows) -> list:
@@ -3665,30 +3658,19 @@ def _student_teacher_map(db, tenant_id) -> dict:
 
 
 def _id_key(v) -> str:
-    """Compare student ids ignoring leading zeros, so a results id '0893267'
-    matches a roster id '893267' (and vice versa)."""
-    v = str(v or "").strip()
-    return v.lstrip("0") or v
+    """Student-id key (ignores leading zeros). Canonical impl in app.norm."""
+    return norm.id_key(v)
 
 
 def _name_key(name: str) -> str:
-    """An order- and punctuation-insensitive key for matching a results name to
-    the roster: lowercase, letters only, drop single-letter middle initials, and
-    sort the tokens — so 'ABSALON, MILANI', 'Milani Absalon' and 'Milani A Absalon'
-    all collapse to the same key."""
-    import re as _re
-    toks = [t for t in _re.sub(r"[^a-z ]", " ", (name or "").lower()).split()
-            if len(t) > 1]
-    return " ".join(sorted(toks))
+    """Roster student-name key. Canonical impl in app.norm."""
+    return norm.roster_name_key(name)
 
 
 def _grade_key(g: str) -> str:
-    """Normalize a grade so 'K'/'KG'/'Kinder' == 'K' and '01'/'Grade 1' == '1'."""
-    import re as _re
-    s = _re.sub(r"[^0-9K]", "", str(g or "").upper())
-    if s.startswith("K"):
-        return "K"
-    return s.lstrip("0") or s
+    """Grade key ('K'/'KG'/'Kinder'/'0' == 'K', '01'/'Grade 1' == '1'). Canonical
+    impl in app.norm."""
+    return norm.grade_key(g)
 
 
 def _fill_teacher_from_roster(db, tenant_id, rows, grade: str = "") -> int:

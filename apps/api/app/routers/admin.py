@@ -826,11 +826,9 @@ def school_summary(
 # have scores (those could be two different children and are flagged instead).
 
 def _name_key(name: str) -> str:
-    """Order/punctuation-insensitive name key: 'ABSALON, MILANI' and
-    'Milani Absalon' collapse to the same value; drops 1-letter initials."""
-    toks = [t for t in re.sub(r"[^a-z ]", " ", (name or "").lower()).split()
-            if len(t) > 1]
-    return " ".join(sorted(toks))
+    """Roster student-name key. Canonical impl in app.norm."""
+    from app import norm
+    return norm.roster_name_key(name)
 
 
 def _score_count(db, sid: str) -> int:
@@ -1246,9 +1244,9 @@ def dedupe_teachers(
 # (leading-zero tolerant) so no duplicates, and never overwrites a good name.
 
 def _idkey(s: str) -> str:
-    """Compare student ids ignoring leading zeros ('0893267' == '893267')."""
-    s = (s or "").strip()
-    return s.lstrip("0") or s
+    """Student-id key (ignores leading zeros). Canonical impl in app.norm."""
+    from app import norm
+    return norm.id_key(s)
 
 
 def _split_name(name: str) -> tuple:
