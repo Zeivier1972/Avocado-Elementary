@@ -10,6 +10,7 @@ from app.db.session import get_db
 from app.deps import get_current_user
 from app.goal_rubric import topic_level
 from app.models import (
+    AssessmentForm,
     ClassRoom,
     Enrollment,
     Standard,
@@ -17,8 +18,10 @@ from app.models import (
     active_students,
     StudentAssessment,
     StudentBenchmarkResult,
+    TopicResult,
     User,
 )
+from app import norm
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -69,22 +72,41 @@ def _iready_summary(rows, subject):
     return out
 
 
-def _topic_summary(rows):
+def _topic_order(period):
+    m = re.search(r"\d+", period)
+    return int(m.group()) if m else 99
+
+
+def _period_from_topic_code(code):
+    """'Topic 6' / 'TP6' / '6' -> 'TP6' (first number in the code)."""
+    m = re.search(r"\d+", code or "")
+    return f"TP{m.group()}" if m else (code or "TP").replace(" ", "").upper()
+
+
+def _topic_class_averages(db, tenant_id, grade):
+    """Per-topic class average for a grade, read straight from the stored Topic
+    test results (TopicResult) — the same rows each test's own results page
+    averages. This is authoritative: it reflects every uploaded Math topic test
+    even if a student couldn't be matched to the current roster, so a whole
+    topic (e.g. Kinder Topic 6) can't silently drop out of the summary.
+    Percent is stored 0-100 here."""
+    gk = norm.grade_key(grade)
+    forms = {f.id: f for f in db.query(AssessmentForm).filter(
+        AssessmentForm.tenant_id == tenant_id).all()}
     by_topic = defaultdict(list)
-    for a in rows:
-        if a.source == "TOPIC" and a.percent is not None:
-            by_topic[a.period].append(a.percent)
+    for r in db.query(TopicResult).filter(
+            TopicResult.tenant_id == tenant_id).all():
+        if r.percent is None or norm.grade_key(r.grade) != gk:
+            continue
+        f = forms.get(r.form_id)
+        if f is None or (f.subject or "MATH").upper() != "MATH":
+            continue
+        by_topic[_period_from_topic_code(f.topic_code)].append(r.percent)
     return {
-        p: {"avg_pct": round(100 * sum(v) / len(v)), "n": len(v)}
+        p: {"avg_pct": round(sum(v) / len(v)), "n": len(v)}
         for p, v in sorted(by_topic.items(),
                            key=lambda kv: _topic_order(kv[0]))
     }
-
-
-def _topic_order(period):
-    import re
-    m = re.search(r"\d+", period)
-    return int(m.group()) if m else 99
 
 
 def _pct_l3_by_period(rows, source, subject, periods):
@@ -756,7 +778,7 @@ def grade_report(
         "fast_ela": _fast_summary(rows, "ELA"),
         "iready_math": _iready_summary(rows, "MATH"),
         "iready_ela": _iready_summary(rows, "ELA"),
-        "topic_assessments": _topic_summary(rows),
+        "topic_assessments": _topic_class_averages(db, user.tenant_id, grade),
         "roster": roster,
         "watchlist": watch[:40],
         "watchlist_count": len(watch),

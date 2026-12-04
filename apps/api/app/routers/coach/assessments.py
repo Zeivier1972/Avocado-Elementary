@@ -357,3 +357,49 @@ def results_template(
         headers={"Content-Disposition": f'attachment; filename="{fn}"'})
 
 
+
+
+@router.post("/assessments/relink")
+def relink_topic_results(
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Repair the roster link for every stored Topic test.
+
+    The per-student topic scores that feed Reports and Goal Analysis
+    (StudentAssessment, source=TOPIC) are written only at upload time, and a
+    test whose students didn't match the roster then — a later roster import, a
+    name-format difference — leaves no rows, so that whole topic silently drops
+    out of the per-student report surfaces. This re-runs the match against the
+    CURRENT roster from the authoritative TopicResult rows, so already-collected
+    results flow back in. Safe to run repeatedly (it upserts). Returns how many
+    students each test linked, flagging any that still match zero."""
+    forms = db.query(AssessmentForm).filter(
+        AssessmentForm.tenant_id == user.tenant_id).all()
+    report = []
+    total = 0
+    for f in forms:
+        rows = [
+            {"student_id": r.student_id, "student_name": r.student_name,
+             "percent": r.percent}
+            for r in db.query(TopicResult).filter(
+                TopicResult.form_id == f.id).all()
+            if r.percent is not None
+        ]
+        if not rows:
+            continue
+        linked = _link_topic_results_to_students(db, user.tenant_id, f, rows)
+        total += linked
+        report.append({
+            "form_id": f.id, "grade": f.grade,
+            "topic_code": f.topic_code, "results": len(rows),
+            "linked": linked,
+            "unmatched": len(rows) - linked,
+        })
+    db.commit()
+    audit(db, actor=user, action="relink", entity_type="topic_results",
+          entity_id="all", purpose="repair_roster_links")
+    report.sort(key=lambda x: (str(x["grade"]), x["topic_code"]))
+    zero = [r for r in report if r["linked"] == 0]
+    return {"ok": True, "total_linked": total, "tests": report,
+            "tests_with_no_matches": zero}

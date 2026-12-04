@@ -106,6 +106,11 @@ export const api = {
   // Detect what an uploaded file is (no import) for the smart dropzone preview.
   detectImport: (form: FormData) =>
     req("/coach/import/detect", { method: "POST", body: form }),
+  // Re-match every stored Topic test's results to the current roster, so
+  // already-collected scores that never linked flow back into the per-student
+  // reports. Returns per-test linked/unmatched counts.
+  relinkTopicResults: () =>
+    req("/coach/assessments/relink", { method: "POST" }),
   reportsOverview: () => req("/reports/overview"),
   schoolGoal: () => req("/reports/school-goal"),
   gradeReport: (grade: string) => req(`/reports/grade/${grade}`),

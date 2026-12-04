@@ -49,6 +49,31 @@ export default function ReportsPage() {
     }
   }
 
+  const [relinkMsg, setRelinkMsg] = useState("");
+  const [relinking, setRelinking] = useState(false);
+  async function doRelink() {
+    setRelinking(true);
+    setRelinkMsg("");
+    try {
+      const r = await api.relinkTopicResults();
+      const zero = r.tests_with_no_matches || [];
+      let m = `Repaired — ${r.total_linked} student scores re-linked across ${
+        (r.tests || []).length
+      } tests.`;
+      if (zero.length) {
+        m += ` ${zero.length} test(s) still match no roster students: ${zero
+          .map((t: any) => `${t.grade} ${t.topic_code}`)
+          .join(", ")} — check those students' names/IDs against the roster.`;
+      }
+      setRelinkMsg(m);
+      await load(grade);
+    } catch (e) {
+      setRelinkMsg((e as Error).message || "Repair failed");
+    } finally {
+      setRelinking(false);
+    }
+  }
+
   async function load(g: string, p = period) {
     setReport(null);
     setFast(null);
@@ -345,6 +370,23 @@ export default function ReportsPage() {
                     )
                   )}
                 </div>
+                <div className="mt-3 flex items-center gap-3 flex-wrap">
+                  <button
+                    onClick={doRelink}
+                    disabled={relinking}
+                    className="text-xs border border-gray-200 rounded-lg px-3 py-1.5 hover:bg-gray-50 disabled:opacity-50"
+                    title="Re-match every topic test's results to the current roster so nothing is missing"
+                  >
+                    {relinking ? "Repairing…" : "↻ Repair topic links"}
+                  </button>
+                  <span className="text-[11px] text-gray-400">
+                    Averages come straight from each uploaded test. Use repair if
+                    a topic&apos;s per-student scores are missing below.
+                  </span>
+                </div>
+                {relinkMsg && (
+                  <div className="mt-2 text-xs text-gray-600">{relinkMsg}</div>
+                )}
               </Card>
             )}
 
