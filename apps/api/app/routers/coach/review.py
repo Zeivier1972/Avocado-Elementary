@@ -1,0 +1,52 @@
+"""Coach /review endpoints (split from coach.py)."""
+# Route handlers for this domain. Split out of the original coach.py.
+# `_common` holds the shared router, helpers and request models.
+from app.routers.coach._common import *  # noqa: F401,F403
+
+
+@router.get("/review-scope")
+def review_scope(
+    grade: str = Query(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Preview the standards a PM2 review for this grade would cover — the union of
+    every topic test + FAST benchmark assessed so far, grouped by domain and
+    ordered weakest-first — so the teacher sees the scope before generating."""
+    domains, coverage = _review_scope(db, user.tenant_id, grade)
+    total = sum(len(d["standards"]) for d in domains)
+    out = [{"name": d["name"], "strand": d["strand"],
+            "standards": [{"code": s["code"], "description": s.get("description", ""),
+                           "weak_pct": s.get("weak_pct"), "source": s.get("source")}
+                          for s in d["standards"]]}
+           for d in domains]
+    return {"grade": grade, "domains": out, "standards_total": total,
+            "coverage": coverage}
+
+
+@router.post("/review-packets")
+def create_review_packet(
+    req: _ReviewReq,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Start background generation of the cumulative PM2 review packet for a grade
+    (every standard tested so far). Returns a packet_id to poll — reuses the DI
+    packet poll/HTML/PDF endpoints."""
+    rec = DiPacket(
+        tenant_id=user.tenant_id, grade_level=req.grade,
+        standard="PM2 Cumulative Review", form_id="", teacher="",
+        created_by=user.id, status="generating",
+        title=f"PM2 Review — Grade {req.grade} · all standards tested",
+        content={"format": "review", "grade_level": req.grade, "domains": []})
+    db.add(rec)
+    db.commit()
+    background.add_task(_run_review_packet_job, rec.id, req.grade, req.number_max)
+    audit(db, actor=user, action="generate", entity_type="di_packet",
+          entity_id=rec.id, purpose="review_packet")
+    return {"packet_id": rec.id, "status": "generating"}
+
+
+# --- Fix ONE problem without regenerating the whole packet (PM2 review) --------
+
