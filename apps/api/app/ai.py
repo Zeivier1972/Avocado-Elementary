@@ -2190,6 +2190,63 @@ def generate_review_packet(domains: list, grade: str,
         return base
 
 
+def regenerate_one_problem(standard: dict, grade: str, model: str = "",
+                           kind: str = "practice",
+                           number_max: int | None = None) -> dict:
+    """Regenerate ONE review problem for a standard — a 'worked' study example
+    (shows the answer + steps) or a 'practice' item (answer hidden, teacher key).
+    A small bounded AI call so a teacher can reroll a single bad problem instead
+    of regenerating the whole packet. Returns a problem dict, or {} on failure."""
+    if not (settings.ai_provider == "anthropic" and settings.ai_api_key):
+        return {}
+    code = standard.get("code", "")
+    model = model or suggest_di_model(code, standard.get("description", ""), grade)
+    young = (grade or "").upper() in ("PK", "K", "1", "2", "3")
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=settings.ai_api_key, timeout=240.0,
+                                     max_retries=2)
+        std_ctx = _std_context([standard])
+        rng = (f"Every number must be between 0 and {number_max}. "
+               if number_max else "")
+        dec = (f"Grade {grade}: use fractions and mixed numbers, NEVER decimals "
+               f"(a length is '3 1/4 inches', never '3.25') in any text, choice or "
+               f"answer. " if young else "")
+        from app.models_svg import PICTURE_MODELS as _PM
+        pic = (f"Use the \"{model}\" visual model and INCLUDE its fields so the "
+               f"picture draws; the picture is the question.\n{_ms_guide()}"
+               if model in _PM or model in ("balance", "bar_model")
+               else "")
+        if kind == "worked":
+            ask = ('ONE fully WORKED study example: "problem" stated in full, a '
+                   'short numbered "steps" list that walks the method, the written '
+                   '"answer" (a worked example DOES show the answer), and '
+                   f'"model":"{model}" with its fields.')
+            shape = ('{"problem":"...","model":"%s","steps":["..."],"answer":"...",'
+                     '"<model fields>":"..."}' % model)
+        else:
+            ask = ('ONE PRACTICE problem the student solves: "text" stated in full, '
+                   'a "choices" array of 3-4 SHORT options (exactly one correct), '
+                   '"answer" = the correct option verbatim (TEACHER KEY only, not '
+                   f'shown to the student), and "model":"{model}" with its fields '
+                   '(the practice picture never shows the answer).')
+            shape = ('{"text":"...","model":"%s","choices":["A","B","C","D"],'
+                     '"answer":"...","<model fields>":"..."}' % model)
+        prompt = (
+            f"You are an elementary math coach. Write {ask}\n\n"
+            f"BENCHMARK (ground the problem here):\n{std_ctx}\n\n"
+            f"{rng}{dec}Mirror how this benchmark is tested; write at an elementary "
+            f"reading level; a problem with 'choices' must have its 'answer' be "
+            f"exactly one of them.\n{pic}\n"
+            f"Return ONLY a JSON array with ONE object:\n[{shape}]\n{_PLAIN}")
+        arr, _ = _llm_json(
+            client, prompt,
+            "You output ONLY a JSON array with exactly one object, no prose.", 2500)
+        return arr[0] if arr and isinstance(arr[0], dict) else {}
+    except Exception:
+        return {}
+
+
 def generate_target_the_misses(standard: dict, most_missed: list, grade: str,
                                model: str) -> list:
     """Layer 2 of DI: cluster the class's most-missed questions ON THIS BENCHMARK

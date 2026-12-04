@@ -25,6 +25,7 @@ from app.ai import (
     generate_plc_agenda,
     generate_review_packet,
     generate_target_the_misses,
+    regenerate_one_problem,
     simplify_guide_text,
 )
 from app.export_docx import guide_to_docx
@@ -2782,6 +2783,124 @@ def create_review_packet(
     audit(db, actor=user, action="generate", entity_type="di_packet",
           entity_id=rec.id, purpose="review_packet")
     return {"packet_id": rec.id, "status": "generating"}
+
+
+# --- Fix ONE problem without regenerating the whole packet (PM2 review) --------
+
+class _ProblemRef(BaseModel):
+    domain: int           # index into content["domains"]
+    standard: int         # index into that domain's "standards"
+    slot: str = "practice"  # "worked" | "practice"
+    index: int | None = None  # which practice item (ignored for "worked")
+
+
+class _ProblemEditReq(_ProblemRef):
+    patch: dict = {}      # fields to merge into the problem (text, answer, choices…)
+
+
+def _review_rec(db, user, packet_id: str) -> DiPacket:
+    """The review DiPacket for these per-problem edits (404 if missing / not a
+    ready review packet)."""
+    rec = db.get(DiPacket, packet_id)
+    if not rec or rec.tenant_id != user.tenant_id:
+        raise HTTPException(404, "Packet not found")
+    if not isinstance(rec.content, dict) or rec.content.get("format") != "review":
+        raise HTTPException(400, "This is not a review packet.")
+    return rec
+
+
+def _review_locate(content: dict, ref: _ProblemRef):
+    """Return (standard_dict, item_dict) for a problem reference, or None."""
+    doms = content.get("domains") or []
+    if not (0 <= ref.domain < len(doms)):
+        return None
+    stds = (doms[ref.domain] or {}).get("standards") or []
+    if not (0 <= ref.standard < len(stds)):
+        return None
+    s = stds[ref.standard]
+    if ref.slot == "worked":
+        return s, (s.get("worked") or {})
+    prac = s.get("practice") or []
+    if ref.index is None or not (0 <= ref.index < len(prac)):
+        return None
+    return s, prac[ref.index]
+
+
+def _review_store(content: dict, ref: _ProblemRef, item: dict) -> None:
+    s = content["domains"][ref.domain]["standards"][ref.standard]
+    if ref.slot == "worked":
+        s["worked"] = item
+    else:
+        s.setdefault("practice", [])[ref.index] = item
+
+
+@router.patch("/di-packets/{packet_id}/problem")
+def edit_review_problem(
+    packet_id: str,
+    req: _ProblemEditReq,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Edit ONE problem in a review packet in place (teacher fix: reword, change
+    the answer/choices, tweak a model field) without regenerating anything."""
+    from sqlalchemy.orm.attributes import flag_modified
+    rec = _review_rec(db, user, packet_id)
+    loc = _review_locate(rec.content, req)
+    if not loc:
+        raise HTTPException(404, "Problem not found")
+    _std, item = loc
+    merged = {**item, **{k: v for k, v in (req.patch or {}).items()}}
+    if merged.get("choices"):
+        _ensure_answer_in_choices(merged, "edit")
+    merged["edited"] = True  # a teacher touched it (future: full-regen won't replace)
+    _review_store(rec.content, req, merged)
+    flag_modified(rec, "content")
+    db.add(rec)
+    db.commit()
+    audit(db, actor=user, action="edit", entity_type="di_packet",
+          entity_id=rec.id, purpose="review_problem_edit")
+    return {"ok": True, "item": merged}
+
+
+@router.post("/di-packets/{packet_id}/problem/regenerate")
+def regenerate_review_problem(
+    packet_id: str,
+    req: _ProblemRef,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Reroll ONE problem in a review packet via the AI — same standard, model and
+    number range — so a single bad problem can be replaced without redoing the
+    whole packet."""
+    from sqlalchemy.orm.attributes import flag_modified
+    rec = _review_rec(db, user, packet_id)
+    loc = _review_locate(rec.content, req)
+    if not loc:
+        raise HTTPException(404, "Problem not found")
+    std_block, item = loc
+    code = std_block.get("code") or ""
+    sd = _resolve_standards(db, [code]) if code else []
+    standard = sd[0] if sd else {"code": code,
+                                 "description": std_block.get("description", "")}
+    model = item.get("model") or std_block.get("suggested_model") or ""
+    kind = "worked" if req.slot == "worked" else "practice"
+    newp = regenerate_one_problem(
+        standard, rec.grade_level, model=model, kind=kind,
+        number_max=rec.content.get("number_max"))
+    if not newp:
+        raise HTTPException(502, "Could not regenerate this problem — the AI is off "
+                                 "or returned nothing. Try again.")
+    if model and not newp.get("model"):
+        newp["model"] = model
+    if newp.get("choices"):
+        _ensure_answer_in_choices(newp, "regen")
+    _review_store(rec.content, req, newp)
+    flag_modified(rec, "content")
+    db.add(rec)
+    db.commit()
+    audit(db, actor=user, action="generate", entity_type="di_packet",
+          entity_id=rec.id, purpose="review_problem_regen")
+    return {"ok": True, "item": newp}
 
 
 @router.get("/di-packets/{packet_id}")

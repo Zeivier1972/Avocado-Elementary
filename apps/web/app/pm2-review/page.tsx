@@ -24,6 +24,7 @@ function Pm2ReviewInner() {
 
   const [packetId, setPacketId] = useState("");
   const [packet, setPacket] = useState<any>(null);
+  const [showFix, setShowFix] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -320,11 +321,17 @@ function Pm2ReviewInner() {
                 ⬇ Download PDF
               </button>
               <button
+                onClick={() => setShowFix((v) => !v)}
+                className="border border-gray-200 rounded-xl px-4 py-2 text-sm font-semibold text-avocado-dark"
+              >
+                ✏️ {showFix ? "Hide problem fixer" : "Fix a problem"}
+              </button>
+              <button
                 onClick={generate}
                 disabled={busy}
                 className="border border-gray-200 rounded-xl px-4 py-2 text-sm text-gray-600 disabled:opacity-50"
               >
-                ↻ Regenerate
+                ↻ Regenerate all
               </button>
             </div>
             {!packet.ai_generated && (
@@ -335,8 +342,181 @@ function Pm2ReviewInner() {
             )}
           </div>
         )}
+
+        {packet && showFix && (
+          <ProblemFixer
+            packet={packet}
+            packetId={packetId}
+            onChange={(p: any) => setPacket(p)}
+          />
+        )}
       </div>
     </main>
+  );
+}
+
+// Lists every problem in a review packet and lets a teacher fix ONE — edit the
+// wording/answer/choices, or reroll it with AI — without regenerating the packet.
+function ProblemFixer({ packet, packetId, onChange }: any) {
+  const domains = packet?.domains ?? [];
+  function setItem(ref: any, item: any) {
+    const p = JSON.parse(JSON.stringify(packet));
+    const s = p.domains[ref.domain].standards[ref.standard];
+    if (ref.slot === "worked") s.worked = item;
+    else s.practice[ref.index] = item;
+    onChange(p);
+  }
+  return (
+    <div className="bg-white rounded-2xl border border-gray-100 p-5 space-y-4">
+      <div className="text-sm text-gray-500">
+        Fix a single problem — edit the wording/answer, or reroll it with AI — then{" "}
+        <b>Open to print</b> again. The rest of the packet stays exactly as it is.
+      </div>
+      {domains.map((d: any, di: number) => (
+        <div key={di} className="space-y-3">
+          <div className="text-xs font-semibold uppercase tracking-wide text-gray-400">
+            {d.name}
+          </div>
+          {(d.standards ?? []).map((s: any, si: number) => (
+            <div key={si} className="border border-gray-100 rounded-xl p-3 space-y-2">
+              <div className="text-sm font-mono font-bold text-avocado-dark">
+                {s.code}
+                <span className="font-sans font-normal text-gray-400">
+                  {" "}
+                  · {s.description}
+                </span>
+              </div>
+              {s.worked && (
+                <ProblemCard
+                  label="Worked example"
+                  slot="worked"
+                  item={s.worked}
+                  packetId={packetId}
+                  refObj={{ domain: di, standard: si, slot: "worked" }}
+                  onItem={(it: any) =>
+                    setItem({ domain: di, standard: si, slot: "worked" }, it)
+                  }
+                />
+              )}
+              {(s.practice ?? []).map((p: any, pi: number) => (
+                <ProblemCard
+                  key={pi}
+                  label={`Practice ${pi + 1}`}
+                  slot="practice"
+                  item={p}
+                  packetId={packetId}
+                  refObj={{ domain: di, standard: si, slot: "practice", index: pi }}
+                  onItem={(it: any) =>
+                    setItem(
+                      { domain: di, standard: si, slot: "practice", index: pi },
+                      it
+                    )
+                  }
+                />
+              ))}
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ProblemCard({ label, slot, item, packetId, refObj, onItem }: any) {
+  const [text, setText] = useState(item.text ?? item.problem ?? "");
+  const [answer, setAnswer] = useState(item.answer ?? "");
+  const [choices, setChoices] = useState<string[]>(item.choices ?? []);
+  const [busy, setBusy] = useState("");
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    setText(item.text ?? item.problem ?? "");
+    setAnswer(item.answer ?? "");
+    setChoices(item.choices ?? []);
+    setMsg("");
+  }, [item]);
+
+  async function save() {
+    setBusy("save");
+    setMsg("");
+    try {
+      const patch: any = { answer };
+      patch[slot === "worked" ? "problem" : "text"] = text;
+      if (choices.length) patch.choices = choices;
+      const r = await api.editReviewProblem(packetId, refObj, patch);
+      onItem(r.item);
+      setMsg("Saved ✓");
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+  async function reroll() {
+    setBusy("reroll");
+    setMsg("");
+    try {
+      const r = await api.regenerateReviewProblem(packetId, refObj);
+      onItem(r.item);
+      setMsg("Rerolled ✓");
+    } catch (e) {
+      setMsg((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+  return (
+    <div className="rounded-lg border border-gray-100 bg-gray-50 p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-400">
+          {label}
+          {item.model ? ` · ${item.model}` : ""}
+          {item.edited ? " · edited" : ""}
+        </span>
+        <button
+          onClick={reroll}
+          disabled={!!busy}
+          className="text-xs font-semibold text-avocado-dark disabled:opacity-50"
+        >
+          {busy === "reroll" ? "Rerolling…" : "🔄 Reroll with AI"}
+        </button>
+      </div>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={2}
+        className="w-full text-sm border border-gray-200 rounded-lg px-2 py-1"
+      />
+      {choices.length > 0 && (
+        <div className="space-y-1">
+          {choices.map((c, i) => (
+            <input
+              key={i}
+              value={c}
+              onChange={(e) =>
+                setChoices(choices.map((x, j) => (j === i ? e.target.value : x)))
+              }
+              className="w-full text-sm border border-gray-200 rounded-lg px-2 py-1"
+            />
+          ))}
+        </div>
+      )}
+      <div className="flex items-center gap-2">
+        <label className="text-[11px] text-gray-500 shrink-0">Answer (key)</label>
+        <input
+          value={answer}
+          onChange={(e) => setAnswer(e.target.value)}
+          className="flex-1 text-sm border border-gray-200 rounded-lg px-2 py-1"
+        />
+        <button
+          onClick={save}
+          disabled={!!busy}
+          className="bg-avocado-dark text-white rounded-lg px-3 py-1 text-xs font-semibold disabled:opacity-50"
+        >
+          {busy === "save" ? "Saving…" : "Save"}
+        </button>
+      </div>
+      {msg && <div className="text-[11px] text-gray-500">{msg}</div>}
+    </div>
   );
 }
 

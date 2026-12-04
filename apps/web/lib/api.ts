@@ -265,6 +265,19 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ grade, number_max }),
     }),
+  // Fix ONE problem in a review packet without regenerating the whole thing.
+  editReviewProblem: (id: string, ref: any, patch: any) =>
+    req(`/coach/di-packets/${id}/problem`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...ref, patch }),
+    }),
+  regenerateReviewProblem: (id: string, ref: any) =>
+    req(`/coach/di-packets/${id}/problem/regenerate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ref),
+    }),
   generateGuideCombined: (
     grade_level: string,
     topic_code: string,
