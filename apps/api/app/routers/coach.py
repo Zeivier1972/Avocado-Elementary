@@ -2925,6 +2925,37 @@ def regenerate_review_problem(
     return {"ok": True, "item": newp}
 
 
+class _ApproveReq(BaseModel):
+    approved: bool = True
+
+
+@router.post("/di-packets/{packet_id}/approve")
+def approve_packet(
+    packet_id: str,
+    req: _ApproveReq,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_coach),
+):
+    """Mark a packet classroom-ready (or clear it). Stored on the packet so the
+    badge persists and others can see it was reviewed by a coach."""
+    from sqlalchemy.orm.attributes import flag_modified
+    import datetime as _dt
+    rec = db.get(DiPacket, packet_id)
+    if not rec or rec.tenant_id != user.tenant_id:
+        raise HTTPException(404, "Packet not found")
+    if not isinstance(rec.content, dict):
+        raise HTTPException(400, "Packet has no content to approve.")
+    rec.content["_approved"] = ({"by": user.name or user.email,
+                                 "at": _dt.datetime.utcnow().isoformat()}
+                                if req.approved else None)
+    flag_modified(rec, "content")
+    db.add(rec)
+    db.commit()
+    audit(db, actor=user, action="approve", entity_type="di_packet",
+          entity_id=rec.id, purpose="packet_approval")
+    return {"ok": True, "approved": rec.content["_approved"]}
+
+
 @router.get("/packets")
 def list_packets(
     limit: int = Query(40),

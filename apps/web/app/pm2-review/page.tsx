@@ -349,6 +349,46 @@ function Pm2ReviewInner() {
                 </>
               ) : null}
             </div>
+
+            {/* Trust bar: self-check result + classroom-ready approval. */}
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px]">
+              {packet._qa?.ok ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-green-50 text-green-700 border border-green-100 px-2 py-0.5">
+                  ✓ Self-checked — answers match choices, no K-3 decimals
+                </span>
+              ) : packet._qa ? (
+                <span
+                  title={(packet._qa.issues || [])
+                    .map((i: any) => `${i.slot}: ${i.kind} ${i.detail || ""}`)
+                    .join("\n")}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-50 text-amber-800 border border-amber-100 px-2 py-0.5"
+                >
+                  ⚠ {packet._qa.issues?.length} thing(s) to review — use “Fix a
+                  problem”
+                </span>
+              ) : null}
+              {packet._approved ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-avocado/10 text-avocado-dark border border-avocado/30 px-2 py-0.5">
+                  ✅ Approved for class
+                  {packet._approved.by ? ` · ${packet._approved.by}` : ""}
+                </span>
+              ) : (
+                <button
+                  onClick={async () => {
+                    try {
+                      const r = await api.approvePacket(packetId, true);
+                      setPacket({ ...packet, _approved: r.approved });
+                    } catch (e) {
+                      setErr(friendly((e as Error).message));
+                    }
+                  }}
+                  className="rounded-full border border-gray-200 px-2 py-0.5 text-gray-600 hover:bg-gray-50"
+                >
+                  Mark classroom-ready
+                </button>
+              )}
+            </div>
+
             <div className="mt-4 flex flex-wrap gap-3">
               <button
                 onClick={() =>
