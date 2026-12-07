@@ -1355,26 +1355,58 @@ def _review_scope(db, tenant_id: str, grade: str) -> tuple:
     topic_codes: set = set()   # standards seen on topic tests
     fast_codes: set = set()    # standards seen in the FAST item export
 
-    # 1) Topic-test standards for this grade (blueprint + items). Match the grade
-    #    tolerantly ('2' == '02' == 'Grade 2', 'K' == 'KG') so a form whose grade
-    #    was stored in another format is never silently left out of the review.
+    # 1) Topic-test standards for this grade — but ONLY from tests that have
+    #    actually been SUBMITTED (have results). Match the grade tolerantly
+    #    ('2' == '02' == 'Grade 2', 'K' == 'KG') so a form whose grade was stored
+    #    in another format is never silently left out. A blueprint with no results
+    #    yet (a topic not given) does not drive the review — the cumulative PM2
+    #    review reflects what's been tested, not what's merely been planned.
     gk = _grade_key(grade)
     forms = [f for f in db.query(AssessmentForm).filter(
                  AssessmentForm.tenant_id == tenant_id).all()
              if _grade_key(f.grade) == gk]
     form_ids = [f.id for f in forms]
-    topic_tests = [{"topic_code": f.topic_code or "", "test_name": f.test_name or "",
-                    "item_count": f.item_count or 0} for f in forms]
+
+    # All stored topic results for this grade, in one pass. The per-standard
+    # keys here are authoritative: they're exactly the standards each submitted
+    # test scored, so they catch standards that never made it into the stored
+    # blueprint (f.standards / AssessmentItem).
+    topic_rows = (db.query(TopicResult).filter(TopicResult.form_id.in_(form_ids))
+                  .all() if form_ids else [])
+    submitted_ids = {r.form_id for r in topic_rows}
+    std_by_form: dict = {}          # form_id -> set(standards scored)
+    for r in topic_rows:
+        s = std_by_form.setdefault(r.form_id, set())
+        for std in (r.by_standard or {}):
+            if std:
+                s.add(std)
+                topic_codes.add(std)
+    # Round out each submitted test's standards with its blueprint (form-level
+    # list + item standards), so a test whose results didn't carry per-standard
+    # keys still contributes the standards it was built to assess.
     for f in forms:
+        if f.id not in submitted_ids:
+            continue
         for c in (f.standards or []):
             if c:
                 topic_codes.add(c)
-    if form_ids:
-        for (c,) in (db.query(AssessmentItem.standard)
-                     .filter(AssessmentItem.form_id.in_(form_ids))
-                     .distinct().all()):
+                std_by_form.setdefault(f.id, set()).add(c)
+    if submitted_ids:
+        for fid, c in (db.query(AssessmentItem.form_id, AssessmentItem.standard)
+                       .filter(AssessmentItem.form_id.in_(list(submitted_ids)))
+                       .distinct().all()):
             if c:
                 topic_codes.add(c)
+                std_by_form.setdefault(fid, set()).add(c)
+
+    # Provenance per test: which have been submitted, and how many standards each
+    # contributes to the review. Submitted tests first.
+    topic_tests = [{"topic_code": f.topic_code or "", "test_name": f.test_name or "",
+                    "item_count": f.item_count or 0,
+                    "submitted": f.id in submitted_ids,
+                    "standards": len(std_by_form.get(f.id, ()))}
+                   for f in forms]
+    topic_tests.sort(key=lambda t: (not t["submitted"], t["topic_code"]))
 
     # 2) FAST benchmark codes for this grade (grade token keeps it grade-scoped),
     #    with proficiency = points earned / possible across the grade's students.
@@ -1400,19 +1432,17 @@ def _review_scope(db, tenant_id: str, grade: str) -> tuple:
             return "both"
         return "topic" if c in topic_codes else "fast"
 
-    # 3) Topic-test proficiency per standard (aggregate across the grade's forms).
+    # 3) Topic-test proficiency per standard (aggregate across submitted tests).
     topic_pct: dict = {}
-    if form_ids:
-        agg: dict = {}
-        for r in db.query(TopicResult).filter(
-                TopicResult.form_id.in_(form_ids)).all():
-            for std, v in (r.by_standard or {}).items():
-                e = agg.setdefault(std, [0.0, 0.0])
-                e[0] += v.get("earned", 0.0)
-                e[1] += v.get("possible", 0.0)
-        for std, (earned, possible) in agg.items():
-            if possible:
-                topic_pct[std] = 100.0 * earned / possible
+    agg: dict = {}
+    for r in topic_rows:
+        for std, v in (r.by_standard or {}).items():
+            e = agg.setdefault(std, [0.0, 0.0])
+            e[0] += v.get("earned", 0.0)
+            e[1] += v.get("possible", 0.0)
+    for std, (earned, possible) in agg.items():
+        if possible:
+            topic_pct[std] = 100.0 * earned / possible
 
     def weak(code):
         vals = [x for x in (topic_pct.get(code), fast_pct.get(code))
@@ -1453,7 +1483,9 @@ def _review_scope(db, tenant_id: str, grade: str) -> tuple:
     coverage = {
         "grade": grade,
         "topic_tests": topic_tests,
-        "topic_test_count": len(forms),
+        "topic_test_count": len(submitted_ids),
+        "topic_tests_submitted": len(submitted_ids),
+        "topic_tests_blueprint_only": len(forms) - len(submitted_ids),
         "fast_present": bool(fast_codes),
         "standards_total": len(codes),
         "from_topic_only": sum(1 for c in codes if _source(c) == "topic"),

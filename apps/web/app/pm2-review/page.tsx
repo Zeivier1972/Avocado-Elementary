@@ -254,19 +254,41 @@ function Pm2ReviewInner() {
               <div className="font-semibold text-gray-700">What this covers</div>
               <div>
                 📝 <b>{cov.topic_test_count ?? 0}</b> topic test
-                {cov.topic_test_count === 1 ? "" : "s"}
-                {Array.isArray(cov.topic_tests) && cov.topic_tests.length > 0 && (
-                  <span className="text-gray-400">
-                    {" "}
-                    (
-                    {cov.topic_tests
-                      .map((t: any) => t.topic_code || t.test_name)
-                      .filter(Boolean)
-                      .join(", ")}
-                    )
-                  </span>
-                )}
+                {cov.topic_test_count === 1 ? "" : "s"} submitted
+                {Array.isArray(cov.topic_tests) &&
+                  cov.topic_tests.some((t: any) => t.submitted) && (
+                    <span className="text-gray-400">
+                      {" "}
+                      (
+                      {cov.topic_tests
+                        .filter((t: any) => t.submitted)
+                        .map((t: any) => t.topic_code || t.test_name)
+                        .filter(Boolean)
+                        .join(", ")}
+                      )
+                    </span>
+                  )}
               </div>
+              {cov.topic_tests_blueprint_only ? (
+                <div className="text-gray-400 text-[12px]">
+                  {cov.topic_tests_blueprint_only} more topic test
+                  {cov.topic_tests_blueprint_only === 1 ? "" : "s"} set up but not
+                  yet submitted — not in this review until results are uploaded
+                  {Array.isArray(cov.topic_tests) && (
+                    <span>
+                      {" "}
+                      (
+                      {cov.topic_tests
+                        .filter((t: any) => !t.submitted)
+                        .map((t: any) => t.topic_code || t.test_name)
+                        .filter(Boolean)
+                        .join(", ")}
+                      )
+                    </span>
+                  )}
+                  .
+                </div>
+              ) : null}
               {cov.fast_present ? (
                 <div>
                   📊 <b>FAST</b> benchmark export included
