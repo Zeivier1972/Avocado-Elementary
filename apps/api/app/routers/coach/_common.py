@@ -1148,28 +1148,34 @@ def _run_di_packet_job(packet_id: str, grade: str, standard: str, form_id: str,
         auto_max = _form_number_ceiling(db, f)
         number_max = _effective_number_max(auto_max, number_max_override, grade)
 
-        # Kindergarten counting benchmarks ('count a set / match the quantity') are
-        # fully algorithmic — we BUILD them deterministically (no AI), so the numbers
-        # always stay in range, the visuals are always correct, and it costs zero
-        # tokens. Everything else goes through the grounded AI generator.
+        # The ACTUAL test questions for THIS standard (stem already includes the
+        # answer choices), so the packet can ADAPT real items instead of inventing.
+        real_items = []
+        for form in [x for x in forms if x]:
+            for it in (db.query(AssessmentItem)
+                       .filter(AssessmentItem.form_id == form.id,
+                               AssessmentItem.standard == standard)
+                       .order_by(AssessmentItem.position).all()):
+                stem = (it.stem or "").strip()
+                if stem:
+                    real_items.append({"position": it.position, "stem": stem,
+                                       "answer": it.correct_response})
+
+        # Kindergarten number-sense benchmarks (count a set, order, decompose) are
+        # built deterministically (always-in-range visuals, correct every time,
+        # zero tokens) — but ONLY when we have no captured test questions to work
+        # from. When the teacher has uploaded the actual test, prefer the grounded
+        # AI generator so the packet MIRRORS those real questions and their models
+        # (number line, make-10, partner numbers, join word problems) instead of a
+        # generic count/order template that would not match the test.
         from app.count_match import build_count_match_packet, is_count_match_standard
-        if is_count_match_standard(s.get("code", ""), s.get("description", ""), grade):
+        if (is_count_match_standard(s.get("code", ""), s.get("description", ""), grade)
+                and not real_items):
             packet = build_count_match_packet(s, grade, _DI_ROTATION,
                                               number_max=number_max, missed=missed)
             packet["teacher"] = teacher
+            packet["items_captured"] = 0
         else:
-            # The ACTUAL test questions for THIS standard (stem already includes the
-            # answer choices), so the packet ADAPTS real items instead of inventing.
-            real_items = []
-            for form in [x for x in forms if x]:
-                for it in (db.query(AssessmentItem)
-                           .filter(AssessmentItem.form_id == form.id,
-                                   AssessmentItem.standard == standard)
-                           .order_by(AssessmentItem.position).all()):
-                    stem = (it.stem or "").strip()
-                    if stem:
-                        real_items.append({"position": it.position, "stem": stem,
-                                           "answer": it.correct_response})
             packet = generate_di_packets(s, missed, grade, _DI_ROTATION, tier2,
                                          asd=asd, number_max=number_max,
                                          real_items=real_items[:12])
