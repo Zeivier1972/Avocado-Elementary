@@ -92,11 +92,32 @@ def _assessment_note(grade_level: str, topic_code: str) -> str:
 
 def _save_guide(db, user, grade_level, topic_code, subject, guide,
                 status="ready") -> str:
-    """Persist a generated guide so it survives navigating away."""
+    """Persist a generated guide so it survives navigating away.
+
+    Upserts on (grade, topic, subject, title): re-generating the SAME guide (or a
+    double-click) REPLACES the existing one instead of stacking an identical copy
+    in 'Saved Planning Guides'. A genuinely different guide (different title — e.g.
+    a different topic) is still saved separately."""
+    title = guide.get("title", "Planning Guide")
+    subj = (subject or "MATH")
+    existing = (db.query(SavedGuide).filter(
+        SavedGuide.tenant_id == user.tenant_id,
+        SavedGuide.grade_level == (grade_level or ""),
+        SavedGuide.topic_code == (topic_code or ""),
+        SavedGuide.subject == subj,
+        SavedGuide.title == title)
+        .order_by(SavedGuide.created_at.desc()).first())
+    if existing:
+        existing.content = guide
+        existing.ai_generated = bool(guide.get("ai_generated"))
+        existing.status = status
+        db.add(existing)
+        db.commit()
+        return existing.id
     rec = SavedGuide(
         tenant_id=user.tenant_id, grade_level=grade_level or "",
-        topic_code=topic_code or "", subject=(subject or "MATH"),
-        title=guide.get("title", "Planning Guide"), content=guide,
+        topic_code=topic_code or "", subject=subj,
+        title=title, content=guide,
         ai_generated=bool(guide.get("ai_generated")), created_by=user.id,
         status=status)
     db.add(rec)

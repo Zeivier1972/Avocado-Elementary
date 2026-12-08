@@ -698,8 +698,34 @@ def list_guides(
     q = db.query(SavedGuide).filter(SavedGuide.tenant_id == user.tenant_id)
     if grade_level:
         q = q.filter(SavedGuide.grade_level == grade_level)
+    rows = q.order_by(SavedGuide.created_at.desc()).all()
+
+    # Self-heal exact duplicates saved before the upsert fix: for each
+    # (grade, topic, subject, title) keep only the newest and drop the copies, so
+    # 'Saved Planning Guides' stops showing the same guide twice.
+    seen_keys: set = set()
+    deduped = []
+    extra_ids = []
+    for g in rows:
+        k = (g.grade_level or "", g.topic_code or "", g.subject or "",
+             g.title or "")
+        if k in seen_keys:
+            extra_ids.append(g.id)
+        else:
+            seen_keys.add(k)
+            deduped.append(g)
+    if extra_ids:
+        try:
+            db.query(SavedGuide).filter(
+                SavedGuide.tenant_id == user.tenant_id,
+                SavedGuide.id.in_(extra_ids)).delete(synchronize_session=False)
+            db.commit()
+        except Exception:
+            db.rollback()
+            deduped = rows  # on any error, show everything rather than hide rows
+
     folders: dict = {}
-    for g in q.order_by(SavedGuide.created_at.desc()).all():
+    for g in deduped:
         key = g.topic_code or "_grade"
         folders.setdefault(key, []).append({
             "id": g.id, "title": g.title, "topic_code": g.topic_code,
