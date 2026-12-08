@@ -343,6 +343,21 @@ export default function AssessmentsPage() {
                     <span className="text-xs text-gray-500">
                       {f.item_count} items · {f.total_points} pts
                     </span>
+                    {f.stems_captured ? (
+                      <span
+                        className="text-[11px] font-semibold text-green-700 bg-green-50 border border-green-100 rounded-full px-2 py-0.5"
+                        title="Question text/figures captured — a DI packet for this test will mirror its real questions and models."
+                      >
+                        ✓ {f.questions_captured}/{f.item_count} questions captured
+                      </span>
+                    ) : (
+                      <span
+                        className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-100 rounded-full px-2 py-0.5"
+                        title="No question text captured. Re-upload this test and attach the TEST pdf (not just the answer key) so DI can mirror its real questions and pictures."
+                      >
+                        ⚠ no questions captured — re-upload with the test PDF
+                      </span>
+                    )}
                     <button
                       onClick={() => openDetail(f.id)}
                       className="text-sm font-semibold text-avocado-dark hover:underline"

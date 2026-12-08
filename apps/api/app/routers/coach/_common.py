@@ -1830,12 +1830,20 @@ def _form_summary(db, form: AssessmentForm) -> dict:
         e["items"] += 1
         e["points"] += it.points
         e["positions"].append(it.position)
+    # How many items carry captured question text (a "stem"). DI mirrors the real
+    # questions only when these are present — captured when the TEST pdf is
+    # attached at import (vision reads its figures). Surfacing this lets a coach
+    # see at a glance whether a test is ready to drive a question-faithful DI
+    # packet, or needs re-uploading WITH the test pdf.
+    stems_n = sum(1 for it in items if (it.stem or "").strip())
     return {
         "id": form.id, "test_name": form.test_name, "test_id": form.test_id,
         "grade": form.grade, "topic_code": form.topic_code,
         "subject": form.subject, "item_count": form.item_count,
         "total_points": form.total_points, "standards": form.standards or [],
         "by_standard": sorted(per_std.values(), key=lambda x: -x["points"]),
+        "questions_captured": stems_n,
+        "stems_captured": stems_n > 0,
     }
 
 
