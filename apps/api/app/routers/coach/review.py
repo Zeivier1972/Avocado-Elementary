@@ -34,15 +34,28 @@ def create_review_packet(
     """Start background generation of the cumulative PM2 review packet for a grade
     (every standard tested so far). Returns a packet_id to poll — reuses the DI
     packet poll/HTML/PDF endpoints."""
+    # Condensed (2-day) preset — the knobs on the request override it when set.
+    condensed = req.condensed or req.max_standards is not None
+    max_standards = req.max_standards if req.max_standards is not None else (
+        10 if req.condensed else None)
+    practice_per = req.practice_per if req.practice_per is not None else (
+        2 if condensed else None)
+    reference_charts = (req.reference_charts if req.reference_charts is not None
+                        else (not condensed))
+    compact = condensed
+    title = (f"PM2 Review — Grade {req.grade} · condensed ({max_standards} weakest)"
+             if condensed else
+             f"PM2 Review — Grade {req.grade} · all standards tested")
     rec = DiPacket(
         tenant_id=user.tenant_id, grade_level=req.grade,
         standard="PM2 Cumulative Review", form_id="", teacher="",
         created_by=user.id, status="generating",
-        title=f"PM2 Review — Grade {req.grade} · all standards tested",
+        title=title,
         content={"format": "review", "grade_level": req.grade, "domains": []})
     db.add(rec)
     db.commit()
-    background.add_task(_run_review_packet_job, rec.id, req.grade, req.number_max)
+    background.add_task(_run_review_packet_job, rec.id, req.grade, req.number_max,
+                        max_standards, practice_per, compact, reference_charts)
     audit(db, actor=user, action="generate", entity_type="di_packet",
           entity_id=rec.id, purpose="review_packet")
     return {"packet_id": rec.id, "status": "generating"}

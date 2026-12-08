@@ -121,3 +121,32 @@ def test_qa_clean_packet_is_ok():
          "practice": [{"text": "5 tens 6 ones?", "model": "base_ten", "value": 56,
                        "choices": ["56", "65"], "answer": "56"}]}])
     assert qa_normalize(pkt, "3") == []
+
+
+def test_condense_keeps_weakest_and_drops_stronger():
+    """Condensed (2-day) review: keep only the weakest N standards, preserving
+    domain grouping; standards with no score yet rank last (dropped first)."""
+    from app.routers.coach._common import _condense_domains
+    domains = [
+        {"name": "A", "strand": "AR", "standards": [
+            {"code": "A1", "weak_pct": 40.0},
+            {"code": "A2", "weak_pct": 90.0},
+        ]},
+        {"name": "B", "strand": "NSO", "standards": [
+            {"code": "B1", "weak_pct": 55.0},
+            {"code": "B2", "weak_pct": None},   # untested -> dropped first
+        ]},
+    ]
+    out, kept, dropped = _condense_domains(domains, 2)
+    codes = [s["code"] for d in out for s in d["standards"]]
+    assert kept == 2 and dropped == 2
+    assert codes == ["A1", "B1"]              # two weakest, grouping preserved
+    assert all(d["standards"] for d in out)   # no empty domains
+
+
+def test_condense_noop_when_under_cap():
+    from app.routers.coach._common import _condense_domains
+    domains = [{"name": "A", "strand": "AR",
+                "standards": [{"code": "A1", "weak_pct": 10.0}]}]
+    out, kept, dropped = _condense_domains(domains, 10)
+    assert dropped == 0 and kept == 1 and out == domains

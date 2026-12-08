@@ -30,6 +30,7 @@ function Pm2ReviewInner() {
   const [scopeBusy, setScopeBusy] = useState(false);
   const [err, setErr] = useState("");
   const [numMax, setNumMax] = useState<string>("");
+  const [condensed, setCondensed] = useState(false);
 
   const [packetId, setPacketId] = useState("");
   const [packet, setPacket] = useState<any>(null);
@@ -102,7 +103,8 @@ function Pm2ReviewInner() {
       const nm = numMax.trim() ? parseInt(numMax, 10) : null;
       const r = await api.createReviewPacket(
         grade,
-        Number.isFinite(nm as number) ? nm : null
+        Number.isFinite(nm as number) ? nm : null,
+        condensed
       );
       setPacketId(r.packet_id);
       const start = Date.now();
@@ -222,12 +224,34 @@ function Pm2ReviewInner() {
               Caps the numbers used (e.g. K = 5, Grade 1 = 20).
             </span>
           </label>
+          <label className="text-sm self-start">
+            <span className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">
+              Length
+            </span>
+            <span className="flex items-center gap-2 border border-gray-200 rounded-lg px-3 py-2">
+              <input
+                type="checkbox"
+                checked={condensed}
+                onChange={(e) => setCondensed(e.target.checked)}
+                className="accent-avocado-dark"
+              />
+              <span>Condensed (2-day)</span>
+            </span>
+            <span className="block text-[11px] text-gray-400 mt-1 max-w-[200px]">
+              Top ~10 weakest standards · 2 practice each · tight layout — a few
+              pages to print.
+            </span>
+          </label>
           <button
             onClick={generate}
             disabled={busy || scopeBusy || total === 0}
             className="ml-auto bg-avocado-dark text-white rounded-xl px-5 py-2.5 text-sm font-semibold disabled:opacity-50"
           >
-            {busy ? "Generating…" : "📘 Generate PM2 Review"}
+            {busy
+              ? "Generating…"
+              : condensed
+              ? "📄 Generate condensed review"
+              : "📘 Generate PM2 Review"}
           </button>
         </div>
 

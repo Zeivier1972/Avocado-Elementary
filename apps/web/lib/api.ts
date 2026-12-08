@@ -274,11 +274,15 @@ export const api = {
     req(`/coach/di-grouping?form_id=${encodeURIComponent(form_id)}`),
   reviewScope: (grade: string) =>
     req(`/coach/review-scope?grade=${encodeURIComponent(grade)}`),
-  createReviewPacket: (grade: string, number_max: number | null = null) =>
+  createReviewPacket: (
+    grade: string,
+    number_max: number | null = null,
+    condensed = false
+  ) =>
     req(`/coach/review-packets`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ grade, number_max }),
+      body: JSON.stringify({ grade, number_max, condensed }),
     }),
   // Fix ONE problem in a review packet without regenerating the whole thing.
   editReviewProblem: (id: string, ref: any, patch: any) =>

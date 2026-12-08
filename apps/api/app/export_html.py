@@ -1415,8 +1415,28 @@ def _render_review(out: list, packet: dict) -> None:
     and a few practice problems (answer hidden). A teacher answer key closes it."""
     domains = packet.get("domains") or []
     nmax = packet.get("number_max")
+    compact = bool(packet.get("compact"))
+    show_charts = packet.get("reference_charts", True)
     total_std = sum(len(d.get("standards") or []) for d in domains)
     cov = packet.get("coverage") or {}
+    # Condensed (short pre-test) review: tighter type/spacing, smaller figures and
+    # domains that flow instead of each starting a new page — many fewer pages to
+    # print. Scoped overrides are safe: the document is this one packet.
+    if compact:
+        out.append(
+            "<style>"
+            ".tier{padding:10px 12px 0;margin-top:10px;border-top-width:5px;}"
+            ".day{margin:8px 0 4px;padding:4px 10px;font-size:14px;}"
+            ".example{padding:7px 10px;gap:10px;}"
+            ".tapproach{margin-top:5px;padding:5px 10px;font-size:12px;}"
+            ".missed{padding:7px 10px;font-size:12px;margin-top:8px;}"
+            ".prob{padding:7px 9px;}.prob .q{font-size:13px;margin:0 0 4px;}"
+            ".q{font-size:13px;}.grid{gap:8px;}"
+            ".phase{margin:6px 0 4px;}.phase h3{font-size:14px;}"
+            ".steps{gap:4px;}.step{grid-template-columns:22px 1fr;gap:7px;}"
+            ".example svg,.prob svg,.modelsteps svg{max-height:1.7in;width:auto;}"
+            ".refchart svg{max-height:2.2in;}"
+            "</style>")
     # Say exactly what the review is built from — and, just as important, what is
     # NOT in it (e.g. FAST PM1 not uploaded) — so coverage is never a mystery.
     n_tests = cov.get("topic_test_count", 0)
@@ -1435,6 +1455,11 @@ def _render_review(out: list, packet: dict) -> None:
              f"<b>worked example</b> to study, then <b>practice</b> to try. ")
     if nmax:
         intro += f"Numbers stay within <b>0–{nmax}</b>. "
+    if cov.get("condensed") and cov.get("standards_dropped"):
+        intro += (f"<b>Condensed for a short review:</b> the {total_std} standards "
+                  f"your class is <b>weakest</b> on are here; "
+                  f"{cov.get('standards_dropped')} stronger standard(s) are set "
+                  f"aside to keep it short. ")
     out.append(f'<div class="missed">{intro}The teacher <b>answer key</b> is on the '
                f'last page.</div>')
     # If FAST contributed nothing, say so plainly rather than implying it's covered.
@@ -1456,7 +1481,9 @@ def _render_review(out: list, packet: dict) -> None:
     for di, dom in enumerate(domains):
         color = _REVIEW_DOMAIN_COLORS[di % len(_REVIEW_DOMAIN_COLORS)]
         stds = dom.get("standards") or []
-        pb = "" if di == 0 else " pbreak"
+        # In compact mode let domains flow together instead of each starting a
+        # fresh page — the single biggest page saver for a short review.
+        pb = "" if (di == 0 or compact) else " pbreak"
         out.append(f'<section class="tier{pb}" style="border-top-color:{color}">')
         out.append(f'<div class="tier-head"><span class="pill" style="background:{color}">'
                    f'📘 {_esc(dom.get("name"))}</span>'
@@ -1491,7 +1518,9 @@ def _render_review(out: list, packet: dict) -> None:
                            '<span class="pn" style="background:%s">★</span>'
                            '<h3>Worked example</h3><span class="gr">Study this</span>'
                            '</div>' % color)
-                out.append('<div class="phase-body">' + _reference_chart(wm or smodel, w, s.get("code"))
+                chart_html = (_reference_chart(wm or smodel, w, s.get("code"))
+                              if show_charts else "")
+                out.append('<div class="phase-body">' + chart_html
                            + '<div class="example">'
                            '<div class="tag">Worked example — study how it is done</div>'
                            f'<p class="q" style="width:100%;">{_esc(w.get("problem"))}</p>'

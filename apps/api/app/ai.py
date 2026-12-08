@@ -2012,10 +2012,15 @@ _REVIEW_SCHEMA = (
 
 
 def _review_domain_blocks(client, domain: dict, grade: str,
-                          number_max: int | None, tier2: list | None) -> list:
+                          number_max: int | None, tier2: list | None,
+                          practice_per: int | None = None) -> list:
     """One bounded AI call: for every standard in ONE domain, a worked example +
     a few practice problems that mirror how that standard is tested. Returns a
-    list of standard-block dicts (code, review_tip, worked, practice)."""
+    list of standard-block dicts (code, review_tip, worked, practice).
+
+    practice_per overrides how many practice problems each standard gets (used by
+    the condensed short-review preset); default is 2 for the youngest grades, 3
+    otherwise."""
     standards = domain.get("standards", [])[:10]
     if not standards:
         return []
@@ -2058,7 +2063,8 @@ def _review_domain_blocks(client, domain: dict, grade: str,
         f"the problem stated in full, a short numbered \"steps\" list that walks the "
         f"method one move at a time, and the final \"answer\" written out. This is a "
         f"STUDY example, so it DOES show the answer.\n"
-        f"- practice: {'2' if young else '3'} fresh problems the STUDENT solves "
+        f"- practice: {practice_per if practice_per else ('2' if young else '3')} "
+        f"fresh problems the STUDENT solves "
         f"(mirroring how this benchmark is tested — same kind of question and number "
         f"range). If the test is multiple choice, give each a \"choices\" array of "
         f"3-4 SHORT options with exactly one correct; put the correct option in "
@@ -2154,7 +2160,8 @@ def _review_domain_blocks(client, domain: dict, grade: str,
 def generate_review_packet(domains: list, grade: str,
                            number_max: int | None = None,
                            tier2: list | None = None,
-                           progress_cb=None) -> dict:
+                           progress_cb=None,
+                           practice_per: int | None = None) -> dict:
     """Generate ONE grade-wide CUMULATIVE REVIEW packet for FAST PM2 prep, covering
     EVERY standard the grade has been tested on so far (topic tests + FAST),
     grouped by domain and ordered weakest-first. For each standard: a worked study
@@ -2178,7 +2185,8 @@ def generate_review_packet(domains: list, grade: str,
         out_domains = []
         total = len(domains)
         for i, dom in enumerate(domains):
-            blocks = _review_domain_blocks(client, dom, grade, number_max, tier2)
+            blocks = _review_domain_blocks(client, dom, grade, number_max, tier2,
+                                           practice_per=practice_per)
             if blocks:
                 out_domains.append({"name": dom.get("name", ""),
                                     "strand": dom.get("strand", ""),

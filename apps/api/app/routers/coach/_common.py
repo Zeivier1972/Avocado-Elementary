@@ -1495,11 +1495,45 @@ def _review_scope(db, tenant_id: str, grade: str) -> tuple:
     return domains, coverage
 
 
+def _condense_domains(domains: list, max_standards: int) -> tuple:
+    """Keep only the `max_standards` WEAKEST standards across all domains, holding
+    the existing domain grouping and weakest-first order. Returns (domains, kept,
+    dropped) so the packet can say how many standards were set aside.
+
+    For a short (e.g. 2-day) review you can't reteach everything, so this focuses
+    the packet on where the class is weakest — standards with no score yet (weak
+    None) come last and are the first to be dropped."""
+    flat = [s for d in domains for s in d.get("standards", [])]
+    total = len(flat)
+    if max_standards is None or total <= max_standards:
+        return domains, total, 0
+    ranked = sorted(
+        flat,
+        key=lambda s: (s.get("weak_pct") is None,
+                       s.get("weak_pct") if s.get("weak_pct") is not None else 999.0,
+                       s.get("code", "")))
+    keep = {s.get("code") for s in ranked[:max_standards]}
+    out = []
+    for d in domains:
+        kept = [s for s in d.get("standards", []) if s.get("code") in keep]
+        if kept:
+            out.append({**d, "standards": kept})
+    return out, len(keep), total - len(keep)
+
+
 def _run_review_packet_job(packet_id: str, grade: str,
-                           number_max_override: int | None = None):
+                           number_max_override: int | None = None,
+                           max_standards: int | None = None,
+                           practice_per: int | None = None,
+                           compact: bool = False,
+                           reference_charts: bool = True):
     """Background generation of the cumulative PM2 review packet for a grade:
     gather every tested standard (topic tests + FAST), then write a worked example
-    + practice per standard, grouped by domain. Runs in its own DB session."""
+    + practice per standard, grouped by domain. Runs in its own DB session.
+
+    Condensed knobs (for a short pre-test review): `max_standards` caps to the
+    weakest N, `practice_per` sets problems per standard, `compact` picks a
+    tighter print layout and `reference_charts` can drop the reference pages."""
     from app.db.session import SessionLocal
     from app.tier2_vocab import tier2_for_standards
 
@@ -1509,6 +1543,10 @@ def _run_review_packet_job(packet_id: str, grade: str,
         if not rec:
             return
         domains, coverage = _review_scope(db, rec.tenant_id, grade)
+        domains, kept_n, dropped_n = _condense_domains(domains, max_standards)
+        coverage = {**coverage, "standards_in_packet": kept_n,
+                    "standards_dropped": dropped_n,
+                    "condensed": bool(max_standards)}
         # Flatten resolved standards for Tier-2 vocabulary.
         all_std = [s for d in domains for s in d.get("standards", [])]
         tier2 = [e["word"] for e in tier2_for_standards(all_std)] if all_std else []
@@ -1527,7 +1565,8 @@ def _run_review_packet_job(packet_id: str, grade: str,
                 db.rollback()
 
         packet = generate_review_packet(domains, grade, number_max=number_max,
-                                        tier2=tier2, progress_cb=_progress)
+                                        tier2=tier2, progress_cb=_progress,
+                                        practice_per=practice_per)
         # Keep every multiple-choice answer inside its choices (study worked
         # examples + practice), reusing the DI answer-reconciler per item.
         for d in packet.get("domains", []):
@@ -1542,6 +1581,11 @@ def _run_review_packet_job(packet_id: str, grade: str,
         std_total = sum(len(d.get("standards", [])) for d in packet.get("domains", []))
         packet["standards_total"] = std_total
         packet["coverage"] = coverage  # what this review is (and isn't) built from
+        # Layout hints for the renderer (a tighter, fewer-pages print for a short
+        # pre-test review).
+        packet["compact"] = bool(compact)
+        packet["reference_charts"] = bool(reference_charts)
+        packet["condensed"] = bool(max_standards)
         from app.packet_qa import qa_normalize
         _issues = qa_normalize(packet, grade)  # final safety net: fix/flag problems
         packet["_qa"] = {"issues": _issues, "ok": not _issues}
@@ -1582,6 +1626,14 @@ class _DiPacketReq(BaseModel):
 class _ReviewReq(BaseModel):
     grade: str
     number_max: int | None = None  # cap the biggest number used (overrides default)
+    # Condensed (2-day) review: when true, apply a short-review preset — only the
+    # weakest standards, fewer practice problems, a tighter print layout and no
+    # reference pages — so it prints in a handful of pages. The individual knobs
+    # override the preset when set.
+    condensed: bool = False
+    max_standards: int | None = None     # cap to the weakest N standards
+    practice_per: int | None = None      # practice problems per standard
+    reference_charts: bool | None = None  # include the reference pages
 
 
 class _ProblemRef(BaseModel):
