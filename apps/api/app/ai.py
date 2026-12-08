@@ -1481,8 +1481,21 @@ def suggest_di_model(code: str, description: str, grade: str = "") -> str:
     if (grade or "").upper() == "K" or ".K." in c:
         if ".GR." in c:
             return "shape"
-        # K Topic assessments are count-to-5: a set of counters in a FIVE-frame,
-        # or countable objects. Match the test — never tens/base-ten.
+        # Kindergarten spans more than count-to-5. Match the model to the skill the
+        # test shows: a number line for locating/ordering/missing numbers, a
+        # ten-frame for make-10 / adding / decomposing within 10, a part-whole bar
+        # for join/add-to stories. Only a bare 'count a set / how many' cardinality
+        # item falls back to the five-frame.
+        if "number line" in d or ("NSO.2" in c and (
+                "order" in d or "locate" in d or "line" in d or "compare" in d)):
+            return "number_line"
+        if (".AR." in c or "add" in d or "make a ten" in d or "makes 10" in d
+                or "sum" in d or "decompose" in d or "equation" in d
+                or "join" in d):
+            if "real-world" in d or "word problem" in d or "problems" in d:
+                return "bar_model"
+            return "ten_frame"
+        # Count a set / cardinality to 5 — a five-frame of counters.
         return "five_frame"
     # Standards whose picture IS the skill — the model teachers use to teach it.
     picture = _picture_model(c, d)
@@ -1615,6 +1628,7 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
         import anthropic
         client = anthropic.Anthropic(api_key=settings.ai_api_key, timeout=480.0, max_retries=2)
         std_ctx = _std_context([standard])
+        young = (grade or "").upper() in ("PK", "K", "1")
         missed_txt = "\n".join(
             f"- Q{m.get('position')}: {(m.get('stem') or '').strip()[:220]} "
             f"(answer {m.get('correct_response','')}, missed by {m.get('miss_pct','')}%)"
@@ -1767,31 +1781,53 @@ def generate_di_packets(standard: dict, most_missed: list, grade: str,
                "in the correct side, make the 'choices' NUMBERS, and key the number "
                "that makes both sides equal. Vary where the box is, like the test.\n"
                if model == "balance" else "")
-            + ("KINDERGARTEN RULE — ABSOLUTE: stay inside the NUMBER RANGE above "
-               + (f"(0-{number_max}) " if number_max else "(the numbers this test "
-                  "used — for Topic 1 that is 0-5) ")
-               + "for EVERY number. Use ONLY 'five_frame' or 'counters', and 'count "
-               "the objects / how many?' problems (starfish, cars, frogs…). NEVER "
-               "'crossing tens' / 'a new ten' / place value / tens and ones, and "
-               "never go past the test's largest number. The test shows a set of red "
-               "counters in a FIVE-frame — mirror that.\n"
+            + ("KINDERGARTEN — MATCH THE TEST'S PICTURE (do NOT force a 'count the "
+               "objects in a five-frame' problem onto every item). Stay inside the "
+               "number range above "
+               + (f"(0-{number_max}) " if number_max else "(the numbers this test used) ")
+               + "and NEVER place value / tens-and-ones / crossing tens. Pick the ONE "
+               "model that fits THIS standard's items and draw it on every problem:\n"
+               "  - a number-line item (dot on a number, missing or ordered number) -> "
+               "\"number_line\" with \"value\" (the point) and \"max\" (the line's end, "
+               "e.g. 10).\n"
+               "  - 'how many more to make 10' / adding within 10 -> \"ten_frame\" with "
+               "\"value\" = the amount ALREADY shown (the known part), so the child "
+               "counts the empty cells up to 10.\n"
+               "  - partner numbers / decomposing a total -> \"ten_frame\" (or "
+               "\"counters\") with \"value\" = the total being broken apart.\n"
+               "  - a join / add-to story (birds, pets, balloons) -> \"bar_model\" "
+               "{\"kind\":\"part_whole\",...} with the real numbers.\n"
+               "  - 'which addition sentence tells how many in all' -> \"ten_frame\" or "
+               "\"counters\" showing the two groups together.\n"
+               "Only a bare 'count this set / how many?' item uses 'five_frame' or "
+               "'counters'. Keep the picture's numbers within the test's range.\n"
                if (grade or "").upper() == "K" else "")
             + f"MATCH THE TEST: the day's model MUST be the SAME representation the "
             f"MOST-MISSED items above use — arrays for array/row items, a number line "
             f"for skip-counting, equal groups for repeated addition, a ten-frame for "
             f"within-20 sums, base-ten for place value. Look at how those missed items "
             f"are drawn and mirror it.\n"
-            f"Only WATCH IT is drawn for the student — it is the worked example, so put "
-            f"the day-model's numeric fields ON watch_it. Try it and On your own are "
-            f"the STUDENT's to draw and solve, so they carry NO numeric fields and no "
-            f"picture — EXCEPT the picture models (clock, elapsed_time, fraction_circle, "
-            f"fraction_bar, fraction_line, area_grid, area_model, perimeter, ruler, "
-            f"beaker, thermometer, lines, shape, bar_graph, picture_graph, line_plot, "
-            f"tally): there the picture IS the question (read this clock, which "
-            f"fraction is shaded, find the area, name this line), so EVERY try_it, "
-            f"on_your_own and exit_ticket problem MUST carry that model's fields for "
-            f"ITS OWN picture. The drawing never prints the answer.\n\n"
-            f"SCAFFOLDED MODELING (this is what makes it teachable): watch_it is not "
+            + (
+                "DRAW A PICTURE ON EVERY PROBLEM: this is Kindergarten/Grade 1 — the "
+                "children cannot read much, so EVERY problem in EVERY section "
+                "(watch_it, try_it, EACH on_your_own, and the exit_ticket) MUST carry "
+                "the day-model's fields for ITS OWN picture, with that problem's own "
+                "numbers and the unknown blanked (the picture never shows the answer). "
+                "They SOLVE by reading the picture, exactly like the test — never a "
+                "problem that is words only. Keep the SAME model on every item in the "
+                "day.\n\n"
+                if young else
+                f"Only WATCH IT is drawn for the student — it is the worked example, so put "
+                f"the day-model's numeric fields ON watch_it. Try it and On your own are "
+                f"the STUDENT's to draw and solve, so they carry NO numeric fields and no "
+                f"picture — EXCEPT the picture models (clock, elapsed_time, fraction_circle, "
+                f"fraction_bar, fraction_line, area_grid, area_model, perimeter, ruler, "
+                f"beaker, thermometer, lines, shape, bar_graph, picture_graph, line_plot, "
+                f"tally): there the picture IS the question (read this clock, which "
+                f"fraction is shaded, find the area, name this line), so EVERY try_it, "
+                f"on_your_own and exit_ticket problem MUST carry that model's fields for "
+                f"ITS OWN picture. The drawing never prints the answer.\n\n")
+            + f"SCAFFOLDED MODELING (this is what makes it teachable): watch_it is not "
             f"just a picture — give it a \"steps\" list that WALKS THE METHOD one move "
             f"at a time (e.g. 'Step 1: draw 3 rows', 'Step 2: put 4 dots in each row', "
             f"'Step 3: skip count 4, 8, 12', 'Step 4: write 3 × 4 = 12'). Try it "
