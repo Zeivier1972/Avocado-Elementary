@@ -277,12 +277,12 @@ export const api = {
   createReviewPacket: (
     grade: string,
     number_max: number | null = null,
-    condensed = false
+    mode: "full" | "light" | "focused" = "full"
   ) =>
     req(`/coach/review-packets`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ grade, number_max, condensed }),
+      body: JSON.stringify({ grade, number_max, mode }),
     }),
   // Fix ONE problem in a review packet without regenerating the whole thing.
   editReviewProblem: (id: string, ref: any, patch: any) =>

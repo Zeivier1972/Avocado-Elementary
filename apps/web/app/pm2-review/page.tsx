@@ -30,7 +30,7 @@ function Pm2ReviewInner() {
   const [scopeBusy, setScopeBusy] = useState(false);
   const [err, setErr] = useState("");
   const [numMax, setNumMax] = useState<string>("");
-  const [condensed, setCondensed] = useState(false);
+  const [mode, setMode] = useState<"full" | "light" | "focused">("full");
 
   const [packetId, setPacketId] = useState("");
   const [packet, setPacket] = useState<any>(null);
@@ -104,7 +104,7 @@ function Pm2ReviewInner() {
       const r = await api.createReviewPacket(
         grade,
         Number.isFinite(nm as number) ? nm : null,
-        condensed
+        mode
       );
       setPacketId(r.packet_id);
       const start = Date.now();
@@ -228,18 +228,23 @@ function Pm2ReviewInner() {
             <span className="block text-xs font-semibold uppercase tracking-wide text-gray-500 mb-1">
               Length
             </span>
-            <span className="flex items-center gap-2 border border-gray-200 rounded-lg px-3 py-2">
-              <input
-                type="checkbox"
-                checked={condensed}
-                onChange={(e) => setCondensed(e.target.checked)}
-                className="accent-avocado-dark"
-              />
-              <span>Condensed (2-day)</span>
-            </span>
-            <span className="block text-[11px] text-gray-400 mt-1 max-w-[200px]">
-              Top ~10 weakest standards · 2 practice each · tight layout — a few
-              pages to print.
+            <select
+              value={mode}
+              onChange={(e) => setMode(e.target.value as any)}
+              className="border border-gray-200 rounded-lg px-3 py-2 text-sm"
+            >
+              <option value="full">Full — all standards, full practice</option>
+              <option value="light">
+                Cover all — shorter (1 each)
+              </option>
+              <option value="focused">Focused — weakest ~10</option>
+            </select>
+            <span className="block text-[11px] text-gray-400 mt-1 max-w-[230px]">
+              {mode === "light"
+                ? "Every standard, one quick problem each + tight layout — covers it all in far fewer pages. Good for a 2-day review."
+                : mode === "focused"
+                ? "Only the ~10 weakest standards · 2 practice each · tight layout — shortest."
+                : "Every standard with a worked example + full practice. The most complete (and longest)."}
             </span>
           </label>
           <button
@@ -249,9 +254,9 @@ function Pm2ReviewInner() {
           >
             {busy
               ? "Generating…"
-              : condensed
-              ? "📄 Generate condensed review"
-              : "📘 Generate PM2 Review"}
+              : mode === "full"
+              ? "📘 Generate PM2 Review"
+              : "📄 Generate review"}
           </button>
         </div>
 

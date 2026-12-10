@@ -1653,10 +1653,13 @@ class _DiPacketReq(BaseModel):
 class _ReviewReq(BaseModel):
     grade: str
     number_max: int | None = None  # cap the biggest number used (overrides default)
-    # Condensed (2-day) review: when true, apply a short-review preset — only the
-    # weakest standards, fewer practice problems, a tighter print layout and no
-    # reference pages — so it prints in a handful of pages. The individual knobs
-    # override the preset when set.
+    # Length of the review:
+    #   "full"  — every tested standard, full practice (the default, heaviest)
+    #   "light" — every tested standard but ONE quick problem each + compact layout
+    #             (covers it all, far fewer pages)
+    #   "focused" — only the ~10 weakest standards (deficiency-focused, shortest)
+    # `condensed: true` is kept for back-compat and means "focused".
+    mode: str = ""
     condensed: bool = False
     max_standards: int | None = None     # cap to the weakest N standards
     practice_per: int | None = None      # practice problems per standard

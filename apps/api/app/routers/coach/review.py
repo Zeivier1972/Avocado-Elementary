@@ -34,18 +34,32 @@ def create_review_packet(
     """Start background generation of the cumulative PM2 review packet for a grade
     (every standard tested so far). Returns a packet_id to poll — reuses the DI
     packet poll/HTML/PDF endpoints."""
-    # Condensed (2-day) preset — the knobs on the request override it when set.
-    condensed = req.condensed or req.max_standards is not None
-    max_standards = req.max_standards if req.max_standards is not None else (
-        10 if req.condensed else None)
-    practice_per = req.practice_per if req.practice_per is not None else (
-        2 if condensed else None)
+    # Length modes (knobs on the request still override the preset):
+    #   full    — every standard, full practice (default)
+    #   light   — every standard, ONE problem each + compact (covers all, short)
+    #   focused — only the ~10 weakest standards (shortest)
+    mode = (req.mode or ("focused" if req.condensed else "full")).lower()
+    if mode not in ("full", "light", "focused"):
+        mode = "full"
+    if mode == "light":
+        max_standards = req.max_standards          # None = ALL standards
+        practice_per = req.practice_per or 1
+        compact = True
+    elif mode == "focused":
+        max_standards = req.max_standards if req.max_standards is not None else 10
+        practice_per = req.practice_per or 2
+        compact = True
+    else:  # full
+        max_standards = req.max_standards
+        practice_per = req.practice_per
+        compact = False
     reference_charts = (req.reference_charts if req.reference_charts is not None
-                        else (not condensed))
-    compact = condensed
-    title = (f"PM2 Review — Grade {req.grade} · condensed ({max_standards} weakest)"
-             if condensed else
-             f"PM2 Review — Grade {req.grade} · all standards tested")
+                        else (mode == "full"))
+    title = {
+        "light": f"PM2 Review — Grade {req.grade} · all standards, short",
+        "focused": f"PM2 Review — Grade {req.grade} · condensed "
+                   f"({max_standards or 10} weakest)",
+    }.get(mode, f"PM2 Review — Grade {req.grade} · all standards tested")
     rec = DiPacket(
         tenant_id=user.tenant_id, grade_level=req.grade,
         standard="PM2 Cumulative Review", form_id="", teacher="",
