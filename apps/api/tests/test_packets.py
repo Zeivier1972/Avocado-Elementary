@@ -150,3 +150,37 @@ def test_condense_noop_when_under_cap():
                 "standards": [{"code": "A1", "weak_pct": 10.0}]}]
     out, kept, dropped = _condense_domains(domains, 10)
     assert dropped == 0 and kept == 1 and out == domains
+
+
+def _k_review_block():
+    return {"format": "review", "grade_level": "K", "number_max": 10,
+            "coverage": {"topic_test_count": 1, "fast_present": False},
+            "domains": [{"name": "AR", "strand": "AR", "standards": [
+                {"code": "MA.K.AR.1.3", "description": "make 10",
+                 "suggested_model": "ten_frame", "review_tip": "fill",
+                 "worked": {"problem": "2 more to 10?", "model": "ten_frame",
+                            "value": 2, "steps": ["count"], "answer": "8"},
+                 "practice": [
+                     {"problem": "4 more to 10?", "model": "ten_frame",
+                      "value": 4, "choices": ["5", "6"], "answer": "6"},
+                     {"problem": "Is 3 + 4 = 7?", "model": "balance",
+                      "left": "3 + 4", "right": "7",
+                      "choices": ["TRUE", "FALSE"], "answer": "TRUE"}]}]}]}
+
+
+def test_k1_review_practice_draws_manipulatives_and_tchart():
+    """K/1 review practice problems each show their model (ten-frame, T-chart)."""
+    html = E.render_di_packet_html(_k_review_block())
+    # worked ten-frame + 2 practice (ten-frame + balance T-chart) = 3 drawings.
+    assert html.count("<svg") >= 3
+
+
+def test_older_grade_review_practice_hides_numbersense_model():
+    """Grade 3 keeps 'draw it yourself' — a ten-frame practice item is NOT drawn,
+    so the young-only manipulative drawing doesn't leak up a grade."""
+    pkt = _k_review_block()
+    pkt["grade_level"] = "3"
+    html = E.render_di_packet_html(pkt)
+    # Only the worked example draws; the balance T-chart still draws (all grades);
+    # the ten-frame PRACTICE item does not. So fewer svgs than the K render.
+    assert html.count("<svg") < E.render_di_packet_html(_k_review_block()).count("<svg")

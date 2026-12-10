@@ -1380,11 +1380,19 @@ def _review_model(block: dict) -> str:
 # Drawn on practice too: the picture models, plus the T-chart (its boxes stay
 # blank on practice, so it never gives the answer away).
 _PRACTICE_MODELS = PICTURE_MODELS | {"balance", "t_chart", "true_false", "equation"}
+# For the youngest grades (K/1) the number-sense models are ALSO drawn on every
+# practice item — a 5/6-year-old needs the ten-frame / number line / counters in
+# front of them to work the problem, exactly like the test. The drawing blanks
+# the answer, so it is a scaffold, not a giveaway.
+_YOUNG_PRACTICE_MODELS = {
+    "ten_frame", "five_frame", "counters", "number_line", "base_ten",
+    "pairing", "equal_teams", "equal_groups", "array", "bar_model"}
 
 
-def _review_practice_html(p: dict, smodel: str) -> str:
+def _review_practice_html(p: dict, smodel: str, young: bool = False) -> str:
     pm = _model_name(p.get("model")) or smodel
-    if pm in _PRACTICE_MODELS and _has_model_fields(p, pm):
+    drawable = _PRACTICE_MODELS | (_YOUNG_PRACTICE_MODELS if young else set())
+    if pm in drawable and _has_model_fields(p, pm):
         return _problem_html(pm, {**p, "model": pm, "show_model": True})
     return _problem_html("none", {**p, "show_model": False})
 
@@ -1417,6 +1425,9 @@ def _render_review(out: list, packet: dict) -> None:
     nmax = packet.get("number_max")
     compact = bool(packet.get("compact"))
     show_charts = packet.get("reference_charts", True)
+    # K/1: draw the manipulative model (ten-frame, number line, counters, T-chart…)
+    # on EVERY practice problem so the youngest students can see and work it.
+    young = str(packet.get("grade_level", "")).upper() in ("PK", "K", "1")
     total_std = sum(len(d.get("standards") or []) for d in domains)
     cov = packet.get("coverage") or {}
     # Condensed (short pre-test) review: tighter type/spacing, smaller figures and
@@ -1533,7 +1544,8 @@ def _render_review(out: list, packet: dict) -> None:
                 # Practice keeps its picture when the picture IS the question (read
                 # the clock, name the shaded fraction, find the area, name the
                 # line); other models stay off so they don't give the answer away.
-                cards = "".join(_review_practice_html(p, smodel) for p in practice)
+                cards = "".join(_review_practice_html(p, smodel, young)
+                                for p in practice)
                 out.append('<div class="phase"><span class="pn" '
                            'style="background:%s">✎</span><h3>Practice</h3>'
                            '<span class="gr">Your turn</span></div>' % color)
